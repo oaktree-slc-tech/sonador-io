@@ -244,8 +244,85 @@ def _landmarks_by_series(nested, series_uid=None):
 	return found
 
 
-# One timepoint of a study: the timepoint (None for the default timepoint) and the SR series that belong to it
+# One timepoint of a study: the timepoint (None for the default timepoint) and the series that belong to it
 TimepointMembers = namedtuple('TimepointMembers', ('timepoint', 'series'))
+
+
+def timepoint_members(series_list, diagnostics=None, strict=False):
+	'''	Membership of every series of a list, read from the timepoint of each (`get_timepoint`, with the requests
+		of the series model).
+
+		@input series_list (iterable of DcmSRSeries or ImagingSeries): the series
+		@input diagnostics (list, default=None): list the conditions are appended to
+		@input strict (bool, default=False): raise SRDiagnosticError on a `warning`
+
+		@returns (list, OrderedDict): the series without a timepoint, and `{timepoint UID: [(series, Timepoint), ...]}`,
+			both in the order of the list
+	'''
+	default, members = [], OrderedDict()
+	for series in series_list:
+		timepoint = series.get_timepoint(diagnostics=diagnostics, strict=strict)
+		if timepoint is None:
+			default.append(series)
+		else:
+			members.setdefault(timepoint.uid, []).append((series, timepoint))
+	return default, members
+
+
+def timepoint_entry(uid, found, diagnostics=None, strict=False):
+	'''	One timepoint with its member series: the values are those of the member with the lowest Series Instance
+		UID, and members that differ from it in any field, presence included, record `timepoint-attribute-mismatch`.
+		Makes no request.
+
+		@input uid (str): timepoint UID
+		@input found (list of (series, Timepoint)): the members
+		@input diagnostics (list, default=None): list the condition is appended to
+		@input strict (bool, default=False): raise SRDiagnosticError on the condition
+
+		@returns TimepointMembers, its series ordered by Series Instance UID
+	'''
+	found = sorted(found, key=lambda pair: str(pair[0].series_uid or ''))
+	representative = found[0][1]
+	differing = [str(series.series_uid) for series, timepoint in found[1:] if timepoint != representative]
+	if differing:
+		timepoint_diagnostic(diagnostics, SR_CONDITION_TIMEPOINT_ATTRIBUTE_MISMATCH,
+			'members of the timepoint differ in identifier, date, time or description; the values of series %s are shown'
+				% found[0][0].series_uid,
+			path='timepoint %s' % uid, value=', '.join(differing), strict=strict)
+	return TimepointMembers(representative, [series for series, _ in found])
+
+
+def timepoint_groups(series_list, diagnostics=None, strict=False):
+	'''	Timepoints of a list of series, each with the series that belong to it (`timepoint_members`, then
+		`timepoint_entry` for each timepoint). The first entry is the default timepoint (key `TIMEPOINT_DEFAULT`, no
+		`Timepoint`), which holds the series without one in the order of the list and is present even when empty.
+		The other entries are keyed by timepoint UID and ordered by `Timepoint.sort_key`.
+
+		@input series_list (iterable of DcmSRSeries or ImagingSeries): the series
+		@input diagnostics (list, default=None): list the conditions are appended to
+		@input strict (bool, default=False): raise SRDiagnosticError on a `warning`
+
+		@returns OrderedDict: `{TIMEPOINT_DEFAULT or timepoint UID: TimepointMembers(timepoint, series)}`
+	'''
+	default, members = timepoint_members(series_list, diagnostics=diagnostics, strict=strict)
+	entries = [timepoint_entry(uid, found, diagnostics=diagnostics, strict=strict) for uid, found in members.items()]
+	return timepoint_results(default, entries)
+
+
+def timepoint_results(default, entries):
+	'''	The timepoints of a study in their order: the default timepoint first (key `TIMEPOINT_DEFAULT`, no
+		`Timepoint`, present even when empty), then the entries keyed by timepoint UID and ordered by
+		`Timepoint.sort_key`. Makes no request.
+
+		@input default (list of series): the series without a timepoint
+		@input entries (iterable of TimepointMembers): one entry per timepoint
+
+		@returns OrderedDict: `{TIMEPOINT_DEFAULT or timepoint UID: TimepointMembers(timepoint, series)}`
+	'''
+	results = OrderedDict(((TIMEPOINT_DEFAULT, TimepointMembers(None, default)),))
+	for entry in sorted(entries, key=lambda entry: entry.timepoint.sort_key):
+		results[entry.timepoint.uid] = entry
+	return results
 
 
 def dcmsr_local_series(datasets, server=None):
@@ -538,14 +615,30 @@ class DcmSRSeriesCollection(ImagingSeriesBulkPopulateMixin, ImagingServerChildCo
 
 			@returns OrderedDict: `{TIMEPOINT_DEFAULT or timepoint UID: TimepointMembers(timepoint, series)}`
 		'''
-		diagnostics = self.diagnostics if diagnostics is None else diagnostics
-		default, members = self._timepoint_members(diagnostics, strict)
-		entries = [self._timepoint_entry(uid, found, diagnostics, strict) for uid, found in members.items()]
+		return self._timepoint_groups(self.diagnostics if diagnostics is None else diagnostics, strict)
 
-		results = OrderedDict(((TIMEPOINT_DEFAULT, TimepointMembers(None, default)),))
-		for entry in sorted(entries, key=lambda entry: entry.timepoint.sort_key):
-			results[entry.timepoint.uid] = entry
-		return results
+	def _timepoint_groups(self, diagnostics, strict, other_series=()):
+		'''	The timepoints of the SR series, with other series of the study grouped beside them when given. The
+			SR series are read through `_timepoint_members` and every timepoint is built by `_timepoint_entry`, so
+			a subclass that overrides either one shapes the result.
+
+			@input diagnostics (list or None): list the conditions are appended to
+			@input strict (bool): raise SRDiagnosticError on a `warning`
+			@input other_series (iterable of ImagingSeries, default=()): series that are not SR series, read with
+				`timepoint_members`; in the default timepoint and in each timepoint they follow the SR series
+				before the members are ordered
+
+			@returns OrderedDict: `{TIMEPOINT_DEFAULT or timepoint UID: TimepointMembers(timepoint, series)}`
+		'''
+		default, members = self._timepoint_members(diagnostics, strict)
+		other_series = list(other_series)
+		if other_series:
+			other_default, other_members = timepoint_members(other_series, diagnostics=diagnostics, strict=strict)
+			default, members = list(default) + other_default, OrderedDict((uid, list(found)) for uid, found in members.items())
+			for uid, found in other_members.items():
+				members.setdefault(uid, []).extend(found)
+
+		return timepoint_results(default, [self._timepoint_entry(uid, found, diagnostics, strict) for uid, found in members.items()])
 
 	def _timepoint_members(self, diagnostics, strict):
 		'''	Membership of every SR series, read from the timepoint of its current document.
@@ -553,14 +646,7 @@ class DcmSRSeriesCollection(ImagingSeriesBulkPopulateMixin, ImagingServerChildCo
 			@returns (list, OrderedDict): the series without a timepoint, and `{timepoint UID: [(series, Timepoint), ...]}`,
 				both in collection order
 		'''
-		default, members = [], OrderedDict()
-		for series in self:
-			timepoint = series.get_timepoint(diagnostics=diagnostics, strict=strict)
-			if timepoint is None:
-				default.append(series)
-			else:
-				members.setdefault(timepoint.uid, []).append((series, timepoint))
-		return default, members
+		return timepoint_members(self, diagnostics=diagnostics, strict=strict)
 
 	def _timepoint_entry(self, uid, found, diagnostics, strict):
 		'''	One timepoint with its member series: the values are those of the member with the lowest Series Instance
@@ -570,15 +656,7 @@ class DcmSRSeriesCollection(ImagingSeriesBulkPopulateMixin, ImagingServerChildCo
 			@input found (list of (DcmSRSeries, Timepoint)): the members
 			@returns TimepointMembers, its series ordered by Series Instance UID
 		'''
-		found = sorted(found, key=lambda pair: str(pair[0].series_uid or ''))
-		representative = found[0][1]
-		differing = [str(series.series_uid) for series, timepoint in found[1:] if timepoint != representative]
-		if differing:
-			timepoint_diagnostic(diagnostics, SR_CONDITION_TIMEPOINT_ATTRIBUTE_MISMATCH,
-				'members of the timepoint differ in identifier, date, time or description; the values of series %s are shown'
-					% found[0][0].series_uid,
-				path='timepoint %s' % uid, value=', '.join(differing), strict=strict)
-		return TimepointMembers(representative, [series for series, _ in found])
+		return timepoint_entry(uid, found, diagnostics=diagnostics, strict=strict)
 
 	def _timepoint_series(self, timepoint_uid, diagnostics=None, strict=False):
 		'''	SR series that belong to a timepoint, by the timepoint of their current document, in collection order. The

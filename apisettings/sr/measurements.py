@@ -65,6 +65,7 @@ from pydicom.sequence import Sequence
 from client.utils.object import pick
 from highdicom.sr.enum import RelationshipTypeValues, GraphicTypeValues, GraphicTypeValues3D
 
+from ..base.headers import dcm_header_value
 from ..base import SONADOR_MANUFACTURER, SONADOR_SR, SONADOR_SCHEME_VERSION_03, Measurement, MeasurementValue, Geometry, \
 	GeometricMeasurement, ImageFrameGeometry, measurement_class_for_type, DCMSR_GEOMETRY_DOMAIN_IMAGE, DCMSR_GEOMETRY_DOMAIN_PATIENT, \
 	DCMSR_UNITS_PIXEL, DCMSR_CONCEPT_LENGTH, DCMSR_CONCEPT_COBB_ANGLE, DCMHEADER_SR_REF_REFERENCE_FRAME, \
@@ -1534,7 +1535,6 @@ def _statistic_quantity_of_unit(unit):
 			- tuple (modality unit, quantity key or None): the identity statistics of one circle share
 			- None for a unit that is not UCUM, or an SUV normalization other than body weight
 	'''
-	from ...imaging.helpers.headers import dcm_header_value
 	value = dcm_code_value(unit) if unit is not None else None
 	scheme = dcm_header_value(unit, DCMHEADER_CODING_SCHEME_DESIGNATOR) if unit is not None else None
 	if not value or value == '1':

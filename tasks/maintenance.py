@@ -5,7 +5,7 @@ import json, logging, traceback
 import client.apisettings as gcapi
 from client.remote import request_client_error
 
-from ..apisettings import IMAGING_SERVER_RESOURCE_SERIES
+from ..apisettings import IMAGING_SERVER_RESOURCE_SERIES, IMAGING_SERVER_RESOURCE_STUDY
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 def imageserver_clear_index(imaging_resources, ignore_errors=False,
         callback_onclear=None, callback_onerror=None):
     ''' Clear the provided resources from the server's resource cache
-        by calling resource._clear_index.
+        by calling resource.clear_index.
 
         @input imaging_resources (iterable): iterable of resources to be
             cleared from the imaging server.
@@ -35,7 +35,7 @@ def imageserver_clear_index(imaging_resources, ignore_errors=False,
         try:
 
             # Remove resource from Sonador resource index
-            _sresponse = _r._clear_index()
+            _sresponse = _r.clear_index()
             _srjson = _sresponse.json()
 
             if callable(callback_onclear):
@@ -50,7 +50,7 @@ def imageserver_clear_index(imaging_resources, ignore_errors=False,
             # Clear index may return with either a 200 or 404 error code after a successful operation.
             # 404 errors occur when there is a "ghost" resource that is defined in the cache, but not 
             # in the database. 404 errors trigger an operation exception within Sonador, even though
-            # within the context of the _clear_index() method constitute a successful operation.
+            # within the context of the clear_index() method constitute a successful operation.
             if _details.get(gcapi.STATUS_CODE) == gcapi.STATUS_404 and _sresponse.get(gcapi.STATUS) == gcapi.SUCCESS:
                 if callable(callback_onclear):
                     callback_onclear(_r)

@@ -1,7 +1,8 @@
 '''	Offline tests of the Image Type readers (`sonador.imaging.helpers.imagetype`): the values of the
 	attribute in its string, list and pydicom forms, the derived test and its fallback to the
 	derivation attributes, the series classification from series or instance tags with its retry and
-	unknown outcome, the list helpers with the `unknown` options, and the link guard.
+	unknown outcome, the list helpers with the `unknown` options, the link guard, and the rule that
+	tells derived imaging (`is_derived`) with its ready-made alternative.
 
 	Run from the directory containing the `sonador` package:
 		python -m unittest sonador.ftests.test_dicom.dicom_imagetype
@@ -19,13 +20,14 @@ from ...apisettings import DicomMetaKey, IMAGING_SERVER_RESOURCE_SERIES, DCMHEAD
 	DCMHEADER_IMAGE_TYPE, DCMHEADER_DERIVATION_DESCRIPTION, DCMHEADER_SR_SOURCE_IMAGE_SEQ, \
 	DCM_IMAGE_TYPE_ORIGINAL, DCM_IMAGE_TYPE_DERIVED, DCM_IMAGE_TYPE_MIXED, DCM_IMAGE_TYPE_PRIMARY, DCM_IMAGE_TYPE_SECONDARY, \
 	DCM_MULTIVALUE_SEPARATOR, SERIES_UNKNOWN_ERROR, SERIES_UNKNOWN_SKIP, SERIES_UNKNOWN_KEEP, SERIES_UNKNOWN_OPTIONS
-from ...imaging.helpers.imagetype import dcm_image_type, dcm_tags_are_derived, dcm_series_imagetype_tags, \
+from ...imaging.helpers.imagetype import dcm_image_type, dcm_tags_are_derived, dcm_tags_are_secondary, dcm_series_imagetype_tags, \
 	dcm_series_image_type, dcm_series_is_derived, dcm_exclude_derived_series, dcm_primary_series_list, \
 	dcm_check_primary_series
 
 
 __all__ = ['ImageTypeValuesTestCase', 'DerivedTagsTestCase', 'SeriesClassificationTestCase', 'SeriesListTestCase',
-	'PrimaryLinkGuardTestCase', 'ReviewRegressionTestCase', 'ReviewRegression2TestCase']
+	'PrimaryLinkGuardTestCase', 'ReviewRegressionTestCase', 'ReviewRegression2TestCase', 'SecondaryTagsTestCase',
+	'DerivedRuleTestCase']
 
 logging.getLogger('sonador.imaging.helpers.imagetype').setLevel(logging.CRITICAL)
 
@@ -332,3 +334,150 @@ class ReviewRegression2TestCase(unittest.TestCase):
 		# Ordinary acquisitions are unchanged
 		self.assertFalse(dcm_tags_are_derived({DCMHEADER_IMAGE_TYPE: ORIGINAL_PRIMARY}))
 		self.assertFalse(dcm_tags_are_derived({DCMHEADER_IMAGE_TYPE: 'ORIGINAL\\PRIMARY\\VOLUME\\NONE'}))
+
+
+class SecondaryTagsTestCase(unittest.TestCase):
+	'''	`dcm_tags_are_secondary`: value 2 of the Image Type alone, derivation attributes when it is absent
+	'''
+	def test_value_2_decides(self):
+		for image_type, derived in (('DERIVED\\PRIMARY', False), ('DERIVED\\PRIMARY\\DIFFUSION\\ADC', False),
+				('ORIGINAL\\PRIMARY', False), (ORIGINAL_PRIMARY, False), ('MIXED\\PRIMARY\\VOLUME\\MIXED', False),
+				('DERIVED\\SECONDARY', True), (RESAMPLED, True), ('ORIGINAL\\SECONDARY', True), ('MIXED\\SECONDARY', True),
+				('\\SECONDARY', True), ('derived\\ secondary ', True), ('DERIVED', False), ('MIXED', False), ('ORIGINAL', False)):
+			self.assertIs(dcm_tags_are_secondary({DCMHEADER_IMAGE_TYPE: image_type}), derived, image_type)
+
+	def test_differs_from_the_default_rule_in_value_1_only(self):
+		for image_type in ('DERIVED\\PRIMARY', 'MIXED\\PRIMARY', 'DERIVED', 'MIXED'):
+			self.assertTrue(dcm_tags_are_derived({DCMHEADER_IMAGE_TYPE: image_type}), image_type)
+			self.assertFalse(dcm_tags_are_secondary({DCMHEADER_IMAGE_TYPE: image_type}), image_type)
+		for image_type in ('ORIGINAL\\PRIMARY', 'DERIVED\\SECONDARY', 'ORIGINAL\\SECONDARY', 'MIXED\\SECONDARY', 'ORIGINAL'):
+			tags = {DCMHEADER_IMAGE_TYPE: image_type}
+			self.assertEqual(dcm_tags_are_secondary(tags), dcm_tags_are_derived(tags), image_type)
+
+	def test_derivation_attributes_without_image_type(self):
+		self.assertIs(dcm_tags_are_secondary({}), False)
+		self.assertIs(dcm_tags_are_secondary(None), False)
+		self.assertIs(dcm_tags_are_secondary({DCMHEADER_IMAGE_TYPE: ''}), False)
+		self.assertIs(dcm_tags_are_secondary({DCMHEADER_DERIVATION_DESCRIPTION: 'resampled'}), True)
+		self.assertIs(dcm_tags_are_secondary({DCMHEADER_SR_SOURCE_IMAGE_SEQ: [{}]}), True)
+
+	def test_explicit_image_type_wins(self):
+		self.assertFalse(dcm_tags_are_secondary({DCMHEADER_IMAGE_TYPE: 'DERIVED\\PRIMARY', DCMHEADER_DERIVATION_DESCRIPTION: 'x',
+			DCMHEADER_SR_SOURCE_IMAGE_SEQ: [{}]}))
+
+	def test_pydicom_dataset(self):
+		self.assertFalse(dcm_tags_are_secondary(dcm_roundtrip(ImageType=[DCM_IMAGE_TYPE_DERIVED, DCM_IMAGE_TYPE_PRIMARY, 'DIFFUSION', 'ADC'])))
+		self.assertFalse(dcm_tags_are_secondary(dcm_roundtrip(ImageType=[DCM_IMAGE_TYPE_MIXED, DCM_IMAGE_TYPE_PRIMARY, 'VOLUME', 'MIXED'])))
+		self.assertTrue(dcm_tags_are_secondary(dcm_roundtrip(ImageType=[DCM_IMAGE_TYPE_DERIVED, DCM_IMAGE_TYPE_SECONDARY])))
+		self.assertFalse(dcm_tags_are_secondary(dcm_roundtrip(ImageType=[DCM_IMAGE_TYPE_ORIGINAL, DCM_IMAGE_TYPE_PRIMARY])))
+		self.assertTrue(dcm_tags_are_secondary(dcm_roundtrip(DerivationDescription='resampled')))
+		self.assertFalse(dcm_tags_are_secondary(dcm_roundtrip()))
+
+
+class DerivedRuleTestCase(unittest.TestCase):
+	'''	`is_derived` of the series reader, the list helpers and the guard
+	'''
+	def study(self):
+		self.acquired = fake_series('acquired', modality='MR')
+		self.computed = fake_series('computed', modality='MR', image_type='DERIVED\\PRIMARY\\DIFFUSION\\ADC')
+		self.copy = fake_series('copy', modality='MR', image_type=RESAMPLED)
+		self.capture = fake_series('sc', modality='OT', image_type='DERIVED\\SECONDARY')
+		return [self.copy, self.computed, self.capture, self.acquired]
+
+	def test_default_rule_is_unchanged(self):
+		listing = self.study()
+		for kwargs in ({}, {'is_derived': None}, {'is_derived': dcm_tags_are_derived}):
+			self.assertTrue(dcm_series_is_derived(self.computed, **kwargs))
+			self.assertFalse(dcm_series_is_derived(self.acquired, **kwargs))
+			self.assertEqual([sx.pk for sx in dcm_exclude_derived_series(listing, **kwargs)], ['acquired'])
+			self.assertEqual([sx.pk for sx in dcm_exclude_derived_series(listing, modalities=('OT',), **kwargs)],
+				['copy', 'computed', 'acquired'])
+			self.assertEqual([sx.pk for sx in dcm_primary_series_list(listing, modalities=('MR',), **kwargs)], ['acquired'])
+			dcm_check_primary_series(self.acquired, [self.acquired], **kwargs)
+			with self.assertRaisesRegex(ValueError, 'The linked MR series computed is derived imaging'):
+				dcm_check_primary_series(self.computed, **kwargs)
+			with self.assertRaisesRegex(ValueError, 'The referenced MR series computed is derived imaging'):
+				dcm_check_primary_series(self.acquired, [self.computed], **kwargs)
+
+	def test_ready_made_alternative(self):
+		listing = self.study()
+		self.assertIs(dcm_series_is_derived(self.computed, is_derived=dcm_tags_are_secondary), False)
+		self.assertIs(dcm_series_is_derived(self.copy, is_derived=dcm_tags_are_secondary), True)
+		self.assertEqual([sx.pk for sx in dcm_exclude_derived_series(listing, is_derived=dcm_tags_are_secondary)],
+			['computed', 'acquired'])
+		self.assertEqual([sx.pk for sx in dcm_exclude_derived_series(listing, modalities=('MR',), is_derived=dcm_tags_are_secondary)],
+			['computed', 'sc', 'acquired'])
+		self.assertEqual([sx.pk for sx in dcm_primary_series_list(listing, modalities=('MR',), is_derived=dcm_tags_are_secondary)],
+			['computed', 'acquired'])
+		dcm_check_primary_series(self.computed, [self.acquired, self.computed], is_derived=dcm_tags_are_secondary)
+		with self.assertRaisesRegex(ValueError, r'case 2: The linked MR series copy is derived imaging \(ImageType=DERIVED\\SECONDARY'):
+			dcm_check_primary_series(self.copy, context='case 2', is_derived=dcm_tags_are_secondary)
+		with self.assertRaisesRegex(ValueError, 'The referenced OT series sc is derived imaging'):
+			dcm_check_primary_series(self.computed, [self.capture], is_derived=dcm_tags_are_secondary)
+
+	def test_custom_rule_receives_the_tags_of_the_series(self):
+		seen = []
+
+		def by_description(tags):
+			seen.append(tags)
+			return 'reject' in str(tags.get('SeriesDescription', ''))
+
+		indexed = fake_series('reject-indexed', dicomdata={DCMHEADER_IMAGE_TYPE: ORIGINAL_PRIMARY})
+		instance = fake_series('instance', tags={'SeriesDescription': 'reject by instance'})
+		kept = fake_series('kept', image_type=RESAMPLED)
+		self.assertIs(dcm_series_is_derived(indexed, is_derived=by_description), True)
+		self.assertIs(dcm_series_is_derived(instance, is_derived=by_description), True)
+		self.assertIs(dcm_series_is_derived(kept, is_derived=by_description), False)
+		self.assertIs(seen[0], indexed.dicomdata)
+		self.assertEqual(indexed.dcm0.reads, 0)
+		self.assertEqual(seen[1][DCMHEADER_IMAGE_TYPE], ORIGINAL_PRIMARY)
+		self.assertEqual([sx.pk for sx in dcm_exclude_derived_series([indexed, kept, instance], is_derived=by_description)], ['kept'])
+		self.assertEqual([sx.pk for sx in dcm_primary_series_list([indexed, kept, instance], is_derived=by_description)], ['kept'])
+		dcm_check_primary_series(kept, [kept], is_derived=by_description)
+		with self.assertRaisesRegex(ValueError, 'The referenced CT series instance is derived imaging'):
+			dcm_check_primary_series(kept, [instance], is_derived=by_description)
+
+	def test_result_is_read_as_a_bool(self):
+		sx = fake_series('ct')
+		self.assertIs(dcm_series_is_derived(sx, is_derived=lambda tags: None), False)
+		self.assertIs(dcm_series_is_derived(sx, is_derived=lambda tags: 'yes'), True)
+		self.assertEqual([s.pk for s in dcm_primary_series_list([sx], is_derived=lambda tags: None)], ['ct'])
+
+	def test_unreadable_series_stays_unknown(self):
+		calls = []
+		rule = lambda tags: calls.append(tags) or False
+		self.assertIsNone(dcm_series_is_derived(fake_series('bad', fail=9), is_derived=rule))
+		with self.assertRaisesRegex(ValueError, 'Unable to tell whether CT series bad'):
+			dcm_primary_series_list([fake_series('bad', fail=9)], is_derived=rule)
+		self.assertEqual(dcm_primary_series_list([fake_series('bad', fail=9)], unknown=SERIES_UNKNOWN_SKIP, is_derived=rule), [])
+		with self.assertRaisesRegex(ValueError, 'Unable to tell whether the linked CT series bad'):
+			dcm_check_primary_series(fake_series('bad', fail=9), is_derived=rule)
+		self.assertEqual(calls, [])
+		# One failed read is retried before the rule is applied, once
+		sx = fake_series('ct', fail=1)
+		self.assertIs(dcm_series_is_derived(sx, is_derived=rule), False)
+		self.assertEqual((sx.dcm0.reads, len(calls)), (2, 1))
+
+	def test_errors_of_the_rule_propagate(self):
+		def broken(tags):
+			raise KeyError('rule')
+
+		sx = fake_series('ct')
+		with self.assertRaises(KeyError):
+			dcm_series_is_derived(sx, is_derived=broken)
+		self.assertEqual(sx.dcm0.reads, 1)
+		with self.assertRaises(KeyError):
+			dcm_exclude_derived_series([fake_series('ct')], unknown=SERIES_UNKNOWN_SKIP, is_derived=broken)
+		with self.assertRaises(KeyError):
+			dcm_check_primary_series(fake_series('ct'), is_derived=broken)
+
+	def test_rule_is_keyword_only(self):
+		sx = fake_series('ct')
+		with self.assertRaises(TypeError):
+			dcm_series_is_derived(sx, 1, dcm_tags_are_secondary)
+		with self.assertRaises(TypeError):
+			dcm_exclude_derived_series([sx], None, SERIES_UNKNOWN_ERROR, 1, None, dcm_tags_are_secondary)
+		with self.assertRaises(TypeError):
+			dcm_primary_series_list([sx], None, SERIES_UNKNOWN_ERROR, 1, None, dcm_tags_are_secondary)
+		with self.assertRaises(TypeError):
+			dcm_check_primary_series(sx, None, None, 1, None, dcm_tags_are_secondary)

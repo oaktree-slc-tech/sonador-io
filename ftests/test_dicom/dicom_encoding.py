@@ -95,8 +95,8 @@ class DcmCompatTestCase(unittest.TestCase):
 		dcmcompat.require_oaktree_highdicom()
 
 	def test_fork_requirement_is_exact(self):
-		'''	The requirement must select the published fork build only. `~=0.28.2.post2` would also
-			admit stock 0.28.3+, which installs but lacks `record_instances`.
+		'''	The requirement must select the published fork build only. `~=0.29.0.post1` would also
+			admit stock 0.29.1+, which installs but lacks `record_instances`.
 		'''
 		try:
 			from packaging.requirements import Requirement
@@ -106,11 +106,11 @@ class DcmCompatTestCase(unittest.TestCase):
 		requirement = Requirement(dcmcompat.HIGHDICOM_FORK_REQUIREMENT)
 		self.assertEqual(requirement.name, dcmcompat.HIGHDICOM_DISTRIBUTION)
 		self.assertTrue(requirement.specifier.contains(dcmcompat.HIGHDICOM_FORK_VERSION, prereleases=True))
-		for stock in ('0.27.0', '0.28.2', '0.28.3', '0.28.9', '0.29.0', '1.0.0'):
+		for stock in ('0.27.0', '0.28.2', '0.28.3', '0.29.0', '0.29.1', '0.29.9', '0.30.0', '1.0.0'):
 			self.assertFalse(requirement.specifier.contains(stock, prereleases=True),
 				msg='Requirement %s admits stock highdicom %s' % (dcmcompat.HIGHDICOM_FORK_REQUIREMENT, stock))
 		# Earlier and later builds of the same base are deliberately not admitted without a pin bump
-		for build in ('0.28.2.post1', '0.28.2.post3'):
+		for build in ('0.28.2.post2', '0.29.0.post0', '0.29.0.post2'):
 			self.assertFalse(requirement.specifier.contains(build, prereleases=True))
 
 	def test_installed_highdicom_is_the_pinned_fork_release(self):
@@ -120,7 +120,7 @@ class DcmCompatTestCase(unittest.TestCase):
 		self.assertEqual(metadata.version('highdicom'), dcmcompat.HIGHDICOM_FORK_VERSION)
 		self.assertTrue(dcmcompat.highdicom_dist_is_fork_release())
 		self.assertTrue(dcmcompat.highdicom_is_oaktree_fork())
-		with mock.patch.object(dcmcompat, 'highdicom_dist_version', return_value='0.28.3'):
+		with mock.patch.object(dcmcompat, 'highdicom_dist_version', return_value='0.29.1'):
 			self.assertFalse(dcmcompat.highdicom_dist_is_fork_release())
 
 	def test_require_oaktree_highdicom_error(self):

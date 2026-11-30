@@ -64,7 +64,7 @@ from highdicom.sr.value_types import CodeContentItem, ContentSequence, TextConte
 from ..base import Landmark, LandmarkSet, DCMSR_FINDING, DCMSR_LANDMARK, DCMSR_LANDMARK_POINT, DCMSR_LANDMARK_ANATOMIC, \
 	DCMSR_LANDMARK_REGISTRATION, DCMSR_LANDMARK_TYPES, DCMSR_LANDMARK_POINT_KEY, DCMSR_FREE_TEXT_KEY, ImageReference, \
 	code_key, free_text_finding, LANDMARK_LABEL_TEXT, LANDMARK_LABEL_CODE_MEANING, landmark_label_problem, SONADOR_SR, \
-	SONADOR_MEASUREMENT_TYPE_LANDMARK_SET
+	SONADOR_MEASUREMENT_TYPE_LANDMARK_SET, DCM_TILED_SOP_CLASSES, DCM_MULTIFRAME_SOP_CLASSES
 from . import dcm_code_value, srcontent_is_named, srcontent_extra_items, srcontent_from_dataset, sr_diagnostic, SRDiagnostic, \
 	SRDiagnosticError, DCM_CODE_MEANING_MAX_LENGTH, DCMSR_SCOORD3D, DCMSR_SCOORD3D_ANATOMIC, DCMSR_SCOORD3D_LANDMARK, \
 	DCMSR_SCOORD3D_REGISTRATION, DCMSR_REPORT_VOLUME_MEAUREMENTS, SR_DIAGNOSTIC_INFO, SR_DIAGNOSTIC_WARNING, SR_DIAGNOSTIC_ERROR, \
@@ -79,6 +79,7 @@ from . import dcm_code_value, srcontent_is_named, srcontent_extra_items, srconte
 from .seriestag import image_reference_from_dataset, srparse_item_properties, srparse_finding_code, srencode_display_items, \
 	DCMSR_MEASUREMENT_DESCRIPTION, DCMSR_MEASUREMENT_TEXT, DCMSR_MEASUREMENT_LOCATION, _children, _value_type, _relationship, \
 	_text_value, _path
+from ..base.diagnostics import sr_refuse
 from .measurements import DCMSR_MEASUREMENT_SOURCE_SERIES, _mark_unnamed
 
 
@@ -284,18 +285,8 @@ class ImageMetadata(namedtuple('ImageMetadata', ('columns', 'rows', 'frames', 't
 
 
 # SOP classes whose instances hold several frames, and the tiled one; used when the frame count is not cached
-DCMSR_TILED_SOP_CLASSES = frozenset(('1.2.840.10008.5.1.4.1.1.77.1.6',))
-DCMSR_MULTIFRAME_SOP_CLASSES = frozenset((
-	'1.2.840.10008.5.1.4.1.1.2.1', '1.2.840.10008.5.1.4.1.1.2.2',				# Enhanced CT, Legacy Converted Enhanced CT
-	'1.2.840.10008.5.1.4.1.1.4.1', '1.2.840.10008.5.1.4.1.1.4.3', '1.2.840.10008.5.1.4.1.1.4.4',	# Enhanced MR, MR Color, Legacy Converted
-	'1.2.840.10008.5.1.4.1.1.130', '1.2.840.10008.5.1.4.1.1.128.1',			# Enhanced PET, Legacy Converted Enhanced PET
-	'1.2.840.10008.5.1.4.1.1.3.1', '1.2.840.10008.5.1.4.1.1.6.2',				# US Multi-frame, Enhanced US Volume
-	'1.2.840.10008.5.1.4.1.1.7.1', '1.2.840.10008.5.1.4.1.1.7.2', '1.2.840.10008.5.1.4.1.1.7.3', '1.2.840.10008.5.1.4.1.1.7.4',
-	'1.2.840.10008.5.1.4.1.1.12.1', '1.2.840.10008.5.1.4.1.1.12.1.1',			# XA, Enhanced XA
-	'1.2.840.10008.5.1.4.1.1.12.2', '1.2.840.10008.5.1.4.1.1.12.2.1',			# XRF, Enhanced XRF
-	'1.2.840.10008.5.1.4.1.1.13.1.3', '1.2.840.10008.5.1.4.1.1.20',			# Breast Tomosynthesis, NM
-	'1.2.840.10008.5.1.4.1.1.77.1.5.4', '1.2.840.10008.5.1.4.1.1.77.1.6',		# Ophthalmic Tomography, Whole Slide Microscopy
-))
+DCMSR_TILED_SOP_CLASSES = DCM_TILED_SOP_CLASSES
+DCMSR_MULTIFRAME_SOP_CLASSES = DCM_MULTIFRAME_SOP_CLASSES
 
 
 def image_metadata(images, reference):
@@ -748,7 +739,7 @@ def _value_code(concept, label, landmark):
 
 
 def _refuse(condition, message, path, value=None):
-	raise SRDiagnosticError(SRDiagnostic(SR_DIAGNOSTIC_ERROR, condition, path, value, message))
+	sr_refuse(condition, message, path=path, value=value)
 
 
 def _check_name(owner, path, landmark):

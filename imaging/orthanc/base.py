@@ -41,6 +41,7 @@ from ...apisettings import ImageCoord, PixelCoord, ImageSpacing, ImageOrientatio
 	DICOMWEB_ENDPOINT_ARCHIVE, DICOMWEB_ENDPOINT_MANAGE, \
 	DCMHEADER_BODY_PART_EXAMINED, DCM_VERSION_2021b, \
 	DCMHEADER_MODALITIES_IN_STUDY, DCM_MODALITY_SR, DCM_MODALITY_SEG, DCM_MODALITY_DOC, \
+	DCMHEADER_REFERENCED_PERFORMED_PROCEDURE_STEP_SEQUENCE, \
 	DCMHEADER_SOP_CLASS_UID, DCMHEADER_SOP_INSTANCE_UID, DCMHEADER_CONTENT_DATE, DCMHEADER_CONTENT_TIME, DCMHEADER_CONTENT_DESCRIPTION, DCMHEADER_INSTANCE_NUMBER, \
 	DCMTS_STUDY, DCMTS_SERIES, DCMTS_CONTENT
 from ...apisettings.media import DCMEDIA_M3D_MODALITY
@@ -48,7 +49,8 @@ from ...apisettings.media import DCMEDIA_M3D_MODALITY
 from ...helpers import request_client_error, fetch_sonador_session_token, response2filearchive
 from ...helpers.valuerep import str2name
 from ..helpers.imagetype import dcm_series_imagetype_tags, dcm_image_type, dcm_tags_are_derived
-from ..helpers.codes import dcm_series_description_codes
+from ..helpers.codes import dcm_series_description_codes, dcm_series_tags
+from ..helpers.timepoint import dcm_timepoint
 from ...serialization import json_datetime_parser, json_str2datetime, dcm_str2date, dcm_str2time
 from ...remote import SonadorBaseObject, SonadorObjectCollection, fetch_sonador_data_collection
 from ...servers import ImagingServerChildCollection, ImagingServerChildBaseObject, SonadorImagingServer
@@ -426,8 +428,20 @@ class SonadorResourceCacheMixin:
 		logger.debug('Response from PACS imaging server:\n%s' % r.content)
 		return r
 
+	def clear_index(self, headers=None, rdata=None, rkwargs=None, **kwargs):
+		'''	Remove the entry of the resource from the Sonador resource cache, for a resource that the imaging
+			server no longer holds or whose cached entry is stale. Makes one DELETE request.
+
+			@input headers (dict, default=None): headers added to the request
+			@input rdata (dict, default=None): JSON body of the request
+			@input rkwargs (dict, default=None): keyword arguments of the request
+
+			@returns requests.Response
+		'''
+		return self._clear_index(headers=headers, rdata=rdata, rkwargs=rkwargs, **kwargs)
+
 	def _clear_index(self, headers=None, rdata=None, rkwargs=None, **kwargs):
-		'''	Remove the resource entry from the Sonador resource cache
+		'''	Remove the resource entry from the Sonador resource cache (`clear_index`)
 
 			@returns requests.Response
 		'''
@@ -944,7 +958,7 @@ class ImagingPatient(ImagingResourceMixin, ImagingServerChildBaseObject):
 			self.pacs.orthanc_apiurl(posixpath.join(self.resource_url, 'studies')),
 			lambda r: request_client_error(
 				'Unable to retrieve details for patient %s studies on server %s. Status code: %s.' % (
-					elf.pk, self.pacs.server_label, r.status_code),
+					self.pk, self.pacs.server_label, r.status_code),
 				r),
 			headers=self.pacs.orthanc_request_headers(headers=kwargs.get('headers')), verify=verify)
 
@@ -1413,16 +1427,35 @@ class ImagingStudy(ImagingResourceMixin, ImagingResourceParentMixin, ImagingServ
 		if self.__dict__.get('_sr') is not None:
 			self._sr.invalidate()
 
-	def timepoints(self, **kwargs):
+	def timepoints(self, *, imaging=False, **kwargs):
 		'''	Timepoints of the study, each with the SR series that belong to it (`DcmSRSeriesCollection.timepoints`):
 			the default timepoint first, then the defined timepoints in their order. After
 			`bulkpopulate_related(child_instances=True)` on the study collection, costs at most one `simplified-tags`
 			request per SR series, and none for a current document whose report, file or tags are cached.
 
-			@input kwargs: `diagnostics`, `strict`
+			With `imaging=True` the other series of the study (`series_collection`, every modality but SR) are grouped
+			with the SR series, each under its own timepoint (`ImagingSeries.get_timepoint`) or under the default
+			timepoint when it has none. The entries have the same keys, order and values rule: the default timepoint
+			holds the SR series and then the other series, in collection order; a defined timepoint holds its
+			members ordered by Series Instance UID, its values are those of the member with the lowest Series
+			Instance UID, and members that differ in any field record `timepoint-attribute-mismatch`. After the same
+			bulk population this adds at most one `simplified-tags` request per series that is not an SR series, for
+			its first instance, and none for a series whose series tags carry the timepoint sequence or whose first
+			instance has its tags cached.
+
+			@input imaging (bool, default=False): group the series that are not SR series as well
+			@input kwargs: `diagnostics` (list, default=the `diagnostics` of the SR series collection), `strict`
 			@returns OrderedDict: `{TIMEPOINT_DEFAULT or timepoint UID: TimepointMembers(timepoint, series)}`
 		'''
-		return self.sr_collection.timepoints(**kwargs)
+		if not imaging:
+			return self.sr_collection.timepoints(**kwargs)
+
+		sr_collection = self.sr_collection
+		sr_uids = set(sx.series_uid for sx in sr_collection)
+		other_series = [sx for sx in self.series_collection if sx.modality != DCM_MODALITY_SR and sx.series_uid not in sr_uids]
+		diagnostics = kwargs.get('diagnostics')
+		return sr_collection._timepoint_groups(sr_collection.diagnostics if diagnostics is None else diagnostics,
+			kwargs.get('strict', False), other_series=other_series)
 
 	def landmarks(self, series_uid=None, frame_of_reference_uid=None, timepoint_uid=None, **kwargs):
 		'''	Landmark sets of the study: the current document of every SR series, with the request budget of `findings`
@@ -2007,6 +2040,21 @@ class ImagingSeriesCoreResource(ImagingResourceMixin, ImagingResourceParentMixin
 		# Series timestamp (parsed from SeriesDate and SeriesTime)
 		self._sts = DicomDatetimePair(self.series_datestr, self.series_timestr, meta=DCMTS_SERIES)
 
+	def as_series(self, series_class, **kwargs):
+		'''	The series as a model of another series class, built from the record this model holds: the SR
+			series model (`DcmSRSeries`) of a series that a query returned as a plain imaging series, for
+			example. The new model is on the same imaging server and belongs to the same study; it shares the
+			record and none of the collections or tags cached on this model. Makes no request.
+
+			@input series_class (class): series model class, e.g. `sonador.imaging.orthanc.sr.DcmSRSeries`
+			@input kwargs: passed to the constructor of the class
+
+			@returns instance of `series_class`, or this model when it already is one
+		'''
+		if isinstance(self, series_class):
+			return self
+		return self.server._init_dataclass_from_json(series_class, self._objectdata, pacs=self.pacs, study=self.parent, **kwargs)
+
 	@property
 	@functools.lru_cache()
 	def hmeta_key(self):
@@ -2285,6 +2333,29 @@ class ImagingSeriesDcm0Mixin:
 		return self._dcm0
 		
 
+def imaging_series_collection(series_list, collection_class, pacs=None, **kwargs):
+	'''	A collection of another series class built from the records of series models: the SR series
+		collection (`DcmSRSeriesCollection`) of the SR series among the results of a query, for example. The
+		models of the collection share the records and none of the collections or tags cached on the series
+		given. Makes no request.
+
+		@input series_list (iterable of ImagingSeries): the series
+		@input collection_class (class): series collection class, e.g. `sonador.imaging.orthanc.sr.DcmSRSeriesCollection`
+		@input pacs (imaging server, default=the imaging server of the first series): server of the collection
+		@input kwargs: passed to the constructor of the class (`study`, ...)
+
+		@returns instance of `collection_class`
+		@raises ValueError for an empty list when no imaging server is given
+	'''
+	series_list = list(series_list)
+	if pacs is None:
+		if not series_list:
+			raise ValueError('An imaging server is required to build an empty series collection.')
+		pacs = series_list[0].pacs
+
+	return pacs.server._init_dataclass_from_json(collection_class, [sx._objectdata for sx in series_list], pacs=pacs, **kwargs)
+
+
 class ImagingSeries(ImagingSeriesDcm0Mixin, ImagingSeriesCoreResource):
 	'''	Imaging series: set of grouped images
 	'''
@@ -2313,14 +2384,44 @@ class ImagingSeries(ImagingSeriesDcm0Mixin, ImagingSeriesCoreResource):
 
 	@property
 	def derived(self):
-		'''	Whether the series is derived from other images: Image Type value 1 DERIVED or value 2 SECONDARY
-			(a display copy resampled to a coarser grid, a secondary capture, a computed image); without an
-			Image Type, a Derivation Description or Source Image Sequence (`dcm_tags_are_derived`). The
-			tags are read as for `image_type`; errors propagate.
+		'''	Whether the series is derived from other images rather than acquired: Image Type value 1 DERIVED
+			or MIXED, or value 2 SECONDARY (a resampled or reformatted copy, a secondary capture, a computed
+			image); without an Image Type, a Derivation Description or Source Image Sequence
+			(`dcm_tags_are_derived`). The tags are read as for `image_type`; errors propagate.
+			`imaging.helpers.imagetype.dcm_series_is_derived` classifies a series by another rule.
 
 			@returns bool
 		'''
 		return dcm_tags_are_derived(dcm_series_imagetype_tags(self))
+
+	def get_timepoint(self, diagnostics=None, strict=False):
+		'''	Timepoint the series belongs to, read from its timepoint item on each call and never cached: from the
+			series tags when the server indexes Referenced Performed Procedure Step Sequence at the series level,
+			else from the tags of the first instance (`dcm_series_tags`). Costs no request when the series tags
+			carry the sequence or the tags of the first instance are cached; else a cold series fetches its
+			instance collection, and the first instance costs one `simplified-tags` request. Both are cached on
+			the resource. Errors reading the instance tags propagate.
+
+			The conditions are those of `dcm_timepoint`, each a `warning`: several timepoint items
+			(`timepoint-multiple-items`), a first item without a UID (`timepoint-missing-uid`), a date or time
+			that is not valid (`timepoint-invalid-date`). The other instances of the series are not read.
+
+			@input diagnostics (list, default=None): list the conditions are appended to; a condition already in
+				it with the same path and value is not recorded again
+			@input strict (bool, default=False): raise SRDiagnosticError on a `warning`
+
+			@returns Timepoint, or None for a series without a timepoint (the default timepoint of its study)
+		'''
+		return dcm_timepoint(dcm_series_tags(self, DCMHEADER_REFERENCED_PERFORMED_PROCEDURE_STEP_SEQUENCE),
+			diagnostics=diagnostics, strict=strict)
+
+	@property
+	def timepoint(self):
+		'''	Timepoint the series belongs to (`get_timepoint`, lenient and without a diagnostics list)
+
+			@returns Timepoint or None
+		'''
+		return self.get_timepoint()
 
 	@property
 	def description_codes(self):
@@ -2832,6 +2933,18 @@ class DcmInstanceCoreResource(ImagingResourceCoreMixin, ImagingResourceParentMix
 			
 		# Initialize DICOM instance from request data, attach the raw content of the request
 		return FileDataResponse(BytesIO(r.content), r)
+
+	def filedata(self, verify=None, headers=None):
+		'''	The DICOM file of the instance as the imaging server stores it, unparsed: for a reader other than
+			pydicom, or to save or forward the file. Makes one `file` request; nothing is cached.
+
+			@input verify (bool or str, default=None): TLS verification of the request
+			@input headers (dict, default=None): headers added to the request
+
+			@returns io.BytesIO: the bytes of the file, positioned at the start
+		'''
+		fbuffer, _ = self._get_filedata(posixpath.join(self.resource_url, 'file'), verify=verify, headers=headers)
+		return fbuffer
 
 	def dcmfile(self, cache=False, **kwargs):
 		'''	Retrieve the raw DICOM data for the instance.

@@ -45,6 +45,7 @@ from client.errors import ConfigurationError
 from client.utils.object import pick, omit
 
 from ....apisettings.base import LandmarkSet, LandmarkSetGroup, RawReportGroup
+from ....apisettings.base import DCM_MULTIFRAME_SOP_CLASSES
 from ....apisettings.sr.landmarks import srdoc_legacy_landmark_sets, check_landmark_identities, note_duplicate_identities
 from ....apisettings.base import ImageTransformMatrix, ImageTransformMatrixCollection, \
 	ImageCoord, ImageCoordCollection, Finding, FindingCollection, Measurement, MeasurementCollection, ArrowAnnotation, \
@@ -53,6 +54,7 @@ from ....apisettings.base import ImageTransformMatrix, ImageTransformMatrixColle
 	DCMHEADER_SERIES_DESCRIPTION, DCMHEADER_SERIES_NUMBER, DCMHEADER_REGISTRATION_SEQUENCE, \
 	DCMHEADER_MANUFACTER_MODEL_NAME, DCMHEADER_SOFTWARE_VERSIONS, DCMHEADER_SOP_CLASS_UID, DCMHEADER_SOP_INSTANCE_UID, \
 	DCMHEADER_SERIES_INSTANCE_UID, DCMHEADER_STUDY_INSTANCE_UID, DCMHEADER_TIMEPOINT_MIRROR, Timepoint
+from ....apisettings.sr import srcontent_is_named, DCMSR_PERSON_OBSERVER_NAME
 from ....apisettings.sr import dcm_encode_reference_frame_transform_matrix, srencode_observation_context, \
 	DCMSR_SONADOR_DATA_REPORT, sr_diagnostic, SRDiagnostic, SRDiagnosticError, srcontent_extra_items, \
 	srcontent_is_by_reference, srcontent_holds_by_reference, SR_DIAGNOSTIC_INFO, SR_DIAGNOSTIC_WARNING, SR_DIAGNOSTIC_ERROR, \
@@ -79,34 +81,6 @@ require_oaktree_highdicom()
 
 logger = logging.getLogger(__name__)
 
-
-# Multiframe image SOP classes: a Series Tag reference to an instance of one of these carries a
-# frame number (the first frame when the finding is created in Python), as the Viewer does.
-DCM_MULTIFRAME_SOP_CLASSES = frozenset((
-	'1.2.840.10008.5.1.4.1.1.2.1',		# Enhanced CT
-	'1.2.840.10008.5.1.4.1.1.2.2',		# Legacy Converted Enhanced CT
-	'1.2.840.10008.5.1.4.1.1.4.1',		# Enhanced MR
-	'1.2.840.10008.5.1.4.1.1.4.3',		# Enhanced MR Color
-	'1.2.840.10008.5.1.4.1.1.4.4',		# Legacy Converted Enhanced MR
-	'1.2.840.10008.5.1.4.1.1.6.2',		# Enhanced US Volume
-	'1.2.840.10008.5.1.4.1.1.3.1',		# Ultrasound Multi-frame
-	'1.2.840.10008.5.1.4.1.1.7.1',		# Multi-frame Single Bit Secondary Capture
-	'1.2.840.10008.5.1.4.1.1.7.2',		# Multi-frame Grayscale Byte Secondary Capture
-	'1.2.840.10008.5.1.4.1.1.7.3',		# Multi-frame Grayscale Word Secondary Capture
-	'1.2.840.10008.5.1.4.1.1.7.4',		# Multi-frame True Color Secondary Capture
-	'1.2.840.10008.5.1.4.1.1.12.1',		# X-Ray Angiographic
-	'1.2.840.10008.5.1.4.1.1.12.1.1',	# Enhanced XA
-	'1.2.840.10008.5.1.4.1.1.12.2',		# X-Ray Radiofluoroscopic
-	'1.2.840.10008.5.1.4.1.1.12.2.1',	# Enhanced XRF
-	'1.2.840.10008.5.1.4.1.1.13.1.3',	# Breast Tomosynthesis
-	'1.2.840.10008.5.1.4.1.1.20',		# Nuclear Medicine
-	'1.2.840.10008.5.1.4.1.1.66.4',		# Segmentation
-	'1.2.840.10008.5.1.4.1.1.77.1.5.4',	# Ophthalmic Tomography
-	'1.2.840.10008.5.1.4.1.1.77.1.6',	# VL Whole Slide Microscopy
-	'1.2.840.10008.5.1.4.1.1.128.1',	# Enhanced PET
-	'1.2.840.10008.5.1.4.1.1.128.2',	# Legacy Converted Enhanced PET
-	'1.2.840.10008.5.1.4.1.1.481.2',	# RT Dose
-))
 
 # Headers the writing program regenerates on every save: not carried through from a parsed document
 DCMSR_HEADERS_REGENERATED = frozenset((
@@ -604,8 +578,29 @@ class SonadorBaseSR(metaclass=abc.ABCMeta):
 		if person_observer is None:
 			person_observer = self.person_observer
 
-		return srencode_observation_context(
+		context = srencode_observation_context(
 			context_uuid=device_observer_uid or self.observation_context_uid, person_name=person_observer or None, **_kwargs)
+
+		# Items a subclass adds to the person observer, right after the Person Observer Name
+		index = next((i + 1 for i, item in enumerate(context)
+			if srcontent_is_named(item, DCMSR_PERSON_OBSERVER_NAME) and str(getattr(item, 'ValueType', '')) == 'PNAME'), None)
+		if index is not None:
+			for offset, item in enumerate(self.person_observer_items(str(context[index - 1].PersonName)) or ()):
+				context.insert(index + offset, item)
+
+		return context
+
+	def person_observer_items(self, person_observer):
+		'''	Content items that describe the person observer beyond the name, written right after the Person
+			Observer Name of the observation context: a login name or an organization, for example (PS3.16
+			TID 1003). The base report writes none; a subclass returns the items of its application. Not called
+			when no Person Observer Name is written.
+
+			@input person_observer (str): the Person Observer Name written
+
+			@returns list of highdicom content items
+		'''
+		return []
 
 	@property
 	def series(self):

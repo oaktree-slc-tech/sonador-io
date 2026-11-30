@@ -63,6 +63,9 @@ from . import dcm_code_value, dcm_code_matches, srcontent_name, srcontent_is_nam
 	SR_CONDITION_GROUP_WITHOUT_FINDING, SR_CONDITION_BY_REFERENCE_ITEM, SR_CONDITION_UNKNOWN_TRACKING_ID
 from ..display_attrs import DISPLAY_COLOR_ROLES, DisplayAttributes
 
+from ..base.headers import dcm_header_value
+from ..base.tracking import *
+
 logger = logging.getLogger(__name__)
 
 
@@ -99,97 +102,6 @@ DCMSR_DISPLAY_COLOR_ROLES = OrderedDict(
 	(role, Code('%s.%s' % (SONADOR_DISPLAY_COLOR, role), SONADOR_SR, '%s (CIELab)' % meaning, scheme_version=SONADOR_SCHEME_VERSION_03))
 	for role, meaning in (('Background', 'Background color'), ('Border', 'Border color'),
 		('Value', 'Coded value color'), ('Meaning', 'Code meaning color'), ('Line', 'Line color'), ('Text', 'Text color')))
-
-
-# Tracking identifiers and measurement types
-
-# dcmjs prefix followed by the Cornerstone tool type name; shared with the Viewer so that documents
-# route to the same tool on both sides.
-CORNERSTONE_TOOLS_SR_TAG = 'cornerstoneTools@^4.0.0'
-CORNERSTONE3D_TOOLS_SR_TAG = 'Cornerstone3DTools@^0.1.0'			# written by the Cornerstone3D adapters; read only
-CORNERSTONE_TOOL_SERIES_TAG = 'DICOMSRSeriesTagTool'
-CORNERSTONE_TOOL_LENGTH = 'Length'
-CORNERSTONE_TOOL_ANGLE = 'Angle'
-CORNERSTONE_TOOL_COBB_ANGLE = 'CobbAngle'
-CORNERSTONE_TOOL_CIRCLE = 'CircleROI'
-CORNERSTONE_TOOL_BIDIRECTIONAL = 'Bidirectional'
-CORNERSTONE_TOOL_ARROW = 'ArrowAnnotate'
-CORNERSTONE_TOOL_LANDMARK_SET = 'SonadorLandmarkSet'			# a Sonador tool name: no stock Cornerstone tool reads it
-
-
-def cornerstone_tracking_id(tool):
-	'''	Tracking identifier string of a Cornerstone tool (`cornerstoneTools@^4.0.0:<tool>`).
-
-		@input tool (str): Cornerstone tool type name
-		@returns str
-	'''
-	return '%s:%s' % (CORNERSTONE_TOOLS_SR_TAG, tool)
-
-
-DCMSR_TRACKING_ID_SERIES_TAG = cornerstone_tracking_id(CORNERSTONE_TOOL_SERIES_TAG)
-
-# Tracking identifier -> measurement type. A group whose identifier is not listed is a generic group.
-# The `cornerstoneTools` form of a tool comes first: it is the one written for a new measurement.
-SONADOR_MEASUREMENT_TYPES = OrderedDict((
-	(DCMSR_TRACKING_ID_SERIES_TAG, SONADOR_MEASUREMENT_TYPE_SERIES_TAG),
-	(cornerstone_tracking_id(CORNERSTONE_TOOL_LENGTH), SONADOR_MEASUREMENT_TYPE_LENGTH),
-	(cornerstone_tracking_id(CORNERSTONE_TOOL_ANGLE), SONADOR_MEASUREMENT_TYPE_ANGLE),
-	(cornerstone_tracking_id(CORNERSTONE_TOOL_COBB_ANGLE), SONADOR_MEASUREMENT_TYPE_COBB_ANGLE),
-	(cornerstone_tracking_id(CORNERSTONE_TOOL_CIRCLE), SONADOR_MEASUREMENT_TYPE_CIRCLE),
-	(cornerstone_tracking_id(CORNERSTONE_TOOL_BIDIRECTIONAL), SONADOR_MEASUREMENT_TYPE_BIDIRECTIONAL),
-	(cornerstone_tracking_id(CORNERSTONE_TOOL_ARROW), SONADOR_MEASUREMENT_TYPE_ARROW),
-	(cornerstone_tracking_id(CORNERSTONE_TOOL_LANDMARK_SET), SONADOR_MEASUREMENT_TYPE_LANDMARK_SET),
-	('%s:%s' % (CORNERSTONE3D_TOOLS_SR_TAG, CORNERSTONE_TOOL_LENGTH), SONADOR_MEASUREMENT_TYPE_LENGTH),
-	('%s:%s' % (CORNERSTONE3D_TOOLS_SR_TAG, CORNERSTONE_TOOL_ANGLE), SONADOR_MEASUREMENT_TYPE_ANGLE),
-	('%s:%s' % (CORNERSTONE3D_TOOLS_SR_TAG, CORNERSTONE_TOOL_COBB_ANGLE), SONADOR_MEASUREMENT_TYPE_COBB_ANGLE),
-	('%s:%s' % (CORNERSTONE3D_TOOLS_SR_TAG, CORNERSTONE_TOOL_CIRCLE), SONADOR_MEASUREMENT_TYPE_CIRCLE),
-	('%s:%s' % (CORNERSTONE3D_TOOLS_SR_TAG, CORNERSTONE_TOOL_BIDIRECTIONAL), SONADOR_MEASUREMENT_TYPE_BIDIRECTIONAL),
-	('%s:%s' % (CORNERSTONE3D_TOOLS_SR_TAG, CORNERSTONE_TOOL_ARROW), SONADOR_MEASUREMENT_TYPE_ARROW),
-))
-SONADOR_FINDING_TYPES = (SONADOR_MEASUREMENT_TYPE_SERIES_TAG,)		# qualitative (findings)
-# Quantitative tools a measurement group is parsed to a typed measurement for
-SONADOR_QUANTITATIVE_TYPES = (SONADOR_MEASUREMENT_TYPE_LENGTH, SONADOR_MEASUREMENT_TYPE_ANGLE, SONADOR_MEASUREMENT_TYPE_COBB_ANGLE,
-	SONADOR_MEASUREMENT_TYPE_CIRCLE, SONADOR_MEASUREMENT_TYPE_BIDIRECTIONAL)
-
-
-def measurement_type_for_tracking_id(tracking_id):
-	'''	Measurement type a tracking identifier routes to.
-
-		@input tracking_id (str): tracking identifier of a measurement group
-		@returns str (`SONADOR_MEASUREMENT_TYPE_*`), or None for an unknown or empty identifier
-	'''
-	return SONADOR_MEASUREMENT_TYPES.get(tracking_id) if tracking_id else None
-
-
-def tracking_id_for_measurement_type(measurement_type):
-	'''	Tracking identifier written for a measurement type.
-
-		@input measurement_type (str): one of `SONADOR_MEASUREMENT_TYPE_*`
-		@returns str, or None for an unknown type
-	'''
-	for tracking_id, mtype in SONADOR_MEASUREMENT_TYPES.items():
-		if mtype == measurement_type:
-			return tracking_id
-	return None
-
-
-def tracking_identifier_parts(tracking):
-	'''	Parts of a tracking identifier given as a string, a highdicom `TrackingIdentifier` or None.
-
-		@returns tuple (str, str): (identifier, UID); the UID is None for a string, both are None
-			for None
-	'''
-	if tracking is None:
-		return (None, None)
-	if isinstance(tracking, str):
-		return (tracking, None)
-	identifier, uid = None, None
-	for item in tracking:
-		if srcontent_is_named(item, dcmcodes.DCM.TrackingIdentifier):
-			identifier = str(item.TextValue)
-		elif srcontent_is_named(item, dcmcodes.DCM.TrackingUniqueIdentifier):
-			uid = str(item.UID)
-	return (identifier, uid)
 
 
 # Root templates, document classes and layouts
@@ -298,7 +210,6 @@ def image_reference_from_dataset(item, series_uid=None):
 
 		@returns ImageReference
 	'''
-	from ...imaging.helpers.headers import dcm_header_value
 	if isinstance(item, ImageReference):
 		return item
 	refs = dcm_header_value(item, DCMHEADER_SR_REF_SOP_SEQ)
@@ -451,23 +362,19 @@ def _path(tracking_uid, concept=None):
 
 
 def _value_type(item):
-	from ...imaging.helpers.headers import dcm_header_value
 	return dcm_header_value(item, DCMHEADER_SR_VALUE_TYPE)
 
 
 def _relationship(item):
-	from ...imaging.helpers.headers import dcm_header_value
 	return dcm_header_value(item, 'RelationshipType')
 
 
 def _text_value(item):
-	from ...imaging.helpers.headers import dcm_header_value
 	value = dcm_header_value(item, 'TextValue')
 	return None if value is None else str(value)
 
 
 def _scheme_version(code):
-	from ...imaging.helpers.headers import dcm_header_value
 	value = dcm_header_value(code, DCMHEADER_CODING_SCHEME_VERSION)
 	return None if value is None else str(value)
 
@@ -504,7 +411,6 @@ def _children(item):
 
 		@returns list of pydicom.Dataset: empty when there are none
 	'''
-	from ...imaging.helpers.headers import dcm_header_value
 	return list(dcm_header_value(item, 'ContentSequence') or [])
 
 
@@ -791,6 +697,10 @@ def srparse_report_group(group, strict=False, diagnostics=None, group_class=Repo
 		`ArrowAnnotation` (or a plain Finding of type `arrow`), listed with the findings; it has no measurement.
 		A `SonadorLandmarkSet` group is read by `sonador.apisettings.sr.landmarks.srparse_landmark_set` and returned as a
 		`LandmarkSetGroup`, or, when it does not read as a set, as a `RawReportGroup` written back exactly as read.
+		A group whose identifier routes to a registered tool with a `parse_group` hook
+		(`sonador.apisettings.base.tracking.MeasurementTool`) is read by that hook; the hook is given the options
+		of this function, with `repaired=True` since the missing Relationship Types of the group are recorded
+		before it is called.
 
 		Diagnostics raised here: `unknown-tracking-identifier` (info, the group stays generic),
 		`series-tag-group-without-finding` (error, a Series Tag group without a Finding code stays
@@ -819,7 +729,6 @@ def srparse_report_group(group, strict=False, diagnostics=None, group_class=Repo
 			tracking_id = _text_value(child)
 			consumed.add(idx)
 		elif srcontent_is_named(child, dcmcodes.DCM.TrackingUniqueIdentifier) and _value_type(child) == 'UIDREF' and tracking_uid is None:
-			from ...imaging.helpers.headers import dcm_header_value
 			tracking_uid = str(dcm_header_value(child, 'UID'))
 			consumed.add(idx)
 
@@ -845,6 +754,15 @@ def srparse_report_group(group, strict=False, diagnostics=None, group_class=Repo
 			return LandmarkSetGroup(landmark_set)
 		return RawReportGroup(copy.deepcopy(group), tracking_id=tracking_id, tracking_uid=tracking_uid)
 
+	# A group of a registered tool with a reader of its own; a reader that returns None leaves the group
+	# to the steps below
+	tool = measurement_tool_for_tracking_id(tracking_id)
+	if tool is not None and tool.parse_group is not None:
+		parsed = tool.parse_group(group, tracking_id, tracking_uid, strict=strict, diagnostics=diagnostics, calibrations=calibrations,
+			group_class=group_class, finding_class=finding_class, collection_class=collection_class, repaired=True, **kwargs)
+		if parsed is not None:
+			return parsed
+
 	finding_indices = [idx for idx, child in enumerate(children)
 		if idx not in consumed and _value_type(child) == 'CODE' and srcontent_is_named(child, DCMSR_FINDING)
 		and child.get('ConceptCodeSequence')]
@@ -855,7 +773,7 @@ def srparse_report_group(group, strict=False, diagnostics=None, group_class=Repo
 	# Quantitative content: a group routed to a tool, or any NUM group with an unknown identifier. A
 	# tool group owns its legacy group-level properties; otherwise a single Finding keeps them.
 	measurements = []
-	typed = measurement_type in SONADOR_QUANTITATIVE_TYPES
+	typed = measurement_type in measurement_types_of_kind(MEASUREMENT_KIND_QUANTITATIVE)
 	if typed or measurement_type is None:
 		from .measurements import srparse_group_measurement
 		measurement = srparse_group_measurement(group, measurement_type, tracking_id, tracking_uid, consumed, strict=strict,
@@ -879,7 +797,7 @@ def srparse_report_group(group, strict=False, diagnostics=None, group_class=Repo
 		findings.append(srparse_finding(children[idx], group=group, strict=strict, diagnostics=diagnostics,
 			finding_class=finding_class, tracking_id=tracking_id, tracking_uid=tracking_uid,
 			group_consumed=consumed, allow_group_level=(len(finding_indices) == 1 and not (typed and measurements)), repaired=True,
-			finding_type=measurement_type if measurement_type in SONADOR_FINDING_TYPES else None))
+			finding_type=measurement_type if measurement_type in measurement_types_of_kind(MEASUREMENT_KIND_FINDING) else None))
 
 	extra_items = []
 	for idx, child in enumerate(children):

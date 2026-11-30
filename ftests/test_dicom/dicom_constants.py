@@ -9,15 +9,19 @@ import unittest
 from pydicom.dataset import Dataset
 from pydicom.datadict import tag_for_keyword, dictionary_VR
 from pydicom.tag import Tag
+from pydicom.uid import UID
 
 from ...apisettings import DCMCODE_IMAGE_TYPE, DCMHEADER_IMAGE_TYPE, \
 	DCM_IMAGE_TYPE_ORIGINAL, DCM_IMAGE_TYPE_DERIVED, DCM_IMAGE_TYPE_PRIMARY, DCM_IMAGE_TYPE_SECONDARY, \
 	DCMCODE_DERIVATION_DESCRIPTION, DCMHEADER_DERIVATION_DESCRIPTION, \
 	DCMCODE_WINDOW_CENTER, DCMHEADER_WINDOW_CENTER, DCMCODE_WINDOW_WIDTH, DCMHEADER_WINDOW_WIDTH, \
-	DCMCODE_SERIES_DESCRIPTION_CODE_SEQUENCE, DCMHEADER_SERIES_DESCRIPTION_CODE_SEQUENCE, DICOM_VR_CS
+	DCMCODE_SERIES_DESCRIPTION_CODE_SEQUENCE, DCMHEADER_SERIES_DESCRIPTION_CODE_SEQUENCE, DICOM_VR_CS, \
+	DCM_MULTIFRAME_SOP_CLASSES, DCM_TILED_SOP_CLASSES
+from ...apisettings.sr.landmarks import DCMSR_MULTIFRAME_SOP_CLASSES, DCMSR_TILED_SOP_CLASSES
+from ...imaging.helpers import sr as srhelpers
 
 
-__all__ = ['HeaderConstantTestCase', 'ImageTypeValueTestCase']
+__all__ = ['HeaderConstantTestCase', 'ImageTypeValueTestCase', 'MultiframeSopClassTestCase']
 
 
 # (keyword, tag code pair, VR)
@@ -65,3 +69,27 @@ class ImageTypeValueTestCase(unittest.TestCase):
 		# the attribute is written as a backslash-separated CS value
 		self.assertEqual(str(elem.value), "['DERIVED', 'SECONDARY']")
 		self.assertEqual('\\'.join(elem.value), 'DERIVED\\SECONDARY')
+
+
+class MultiframeSopClassTestCase(unittest.TestCase):
+	''' One table of multiframe SOP classes serves the Series Tag references and the landmark sets, and every
+		entry is a registered storage SOP class.
+	'''
+	def test_entries_are_registered_storage_classes(self):
+		for uid in DCM_MULTIFRAME_SOP_CLASSES:
+			with self.subTest(uid=uid):
+				self.assertNotEqual(UID(uid).name, uid, '%s is not a registered UID' % uid)
+				self.assertTrue(UID(uid).name.endswith('Storage'))
+
+	def test_enhanced_pet_classes(self):
+		self.assertIn('1.2.840.10008.5.1.4.1.1.130', DCM_MULTIFRAME_SOP_CLASSES)
+		self.assertIn('1.2.840.10008.5.1.4.1.1.128.1', DCM_MULTIFRAME_SOP_CLASSES)
+		self.assertEqual(UID('1.2.840.10008.5.1.4.1.1.130').name, 'Enhanced PET Image Storage')
+
+	def test_tiled_classes_are_multiframe(self):
+		self.assertTrue(DCM_TILED_SOP_CLASSES <= DCM_MULTIFRAME_SOP_CLASSES)
+
+	def test_former_names_are_the_same_table(self):
+		self.assertIs(DCMSR_MULTIFRAME_SOP_CLASSES, DCM_MULTIFRAME_SOP_CLASSES)
+		self.assertIs(DCMSR_TILED_SOP_CLASSES, DCM_TILED_SOP_CLASSES)
+		self.assertIs(srhelpers.DCM_MULTIFRAME_SOP_CLASSES, DCM_MULTIFRAME_SOP_CLASSES)

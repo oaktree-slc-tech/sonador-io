@@ -581,6 +581,38 @@ DCMCODE_SYNTHETIC_DATA = ('0008', '001C')
 DCMHEADER_SYNTHETIC_DATA = 'SyntheticData'
 
 
+# Image SOP classes whose instances hold several frames: a reference to one of them names a frame. The tiled
+# class addresses its frames as tiles of one large image.
+DCM_TILED_SOP_CLASSES = frozenset((
+	'1.2.840.10008.5.1.4.1.1.77.1.6',	# VL Whole Slide Microscopy
+))
+DCM_MULTIFRAME_SOP_CLASSES = frozenset((
+	'1.2.840.10008.5.1.4.1.1.2.1',		# Enhanced CT
+	'1.2.840.10008.5.1.4.1.1.2.2',		# Legacy Converted Enhanced CT
+	'1.2.840.10008.5.1.4.1.1.4.1',		# Enhanced MR
+	'1.2.840.10008.5.1.4.1.1.4.3',		# Enhanced MR Color
+	'1.2.840.10008.5.1.4.1.1.4.4',		# Legacy Converted Enhanced MR
+	'1.2.840.10008.5.1.4.1.1.130',		# Enhanced PET
+	'1.2.840.10008.5.1.4.1.1.128.1',	# Legacy Converted Enhanced PET
+	'1.2.840.10008.5.1.4.1.1.6.2',		# Enhanced US Volume
+	'1.2.840.10008.5.1.4.1.1.3.1',		# Ultrasound Multi-frame
+	'1.2.840.10008.5.1.4.1.1.7.1',		# Multi-frame Single Bit Secondary Capture
+	'1.2.840.10008.5.1.4.1.1.7.2',		# Multi-frame Grayscale Byte Secondary Capture
+	'1.2.840.10008.5.1.4.1.1.7.3',		# Multi-frame Grayscale Word Secondary Capture
+	'1.2.840.10008.5.1.4.1.1.7.4',		# Multi-frame True Color Secondary Capture
+	'1.2.840.10008.5.1.4.1.1.12.1',		# X-Ray Angiographic
+	'1.2.840.10008.5.1.4.1.1.12.1.1',	# Enhanced XA
+	'1.2.840.10008.5.1.4.1.1.12.2',		# X-Ray Radiofluoroscopic
+	'1.2.840.10008.5.1.4.1.1.12.2.1',	# Enhanced XRF
+	'1.2.840.10008.5.1.4.1.1.13.1.3',	# Breast Tomosynthesis
+	'1.2.840.10008.5.1.4.1.1.20',		# Nuclear Medicine
+	'1.2.840.10008.5.1.4.1.1.66.4',		# Segmentation
+	'1.2.840.10008.5.1.4.1.1.77.1.5.4',	# Ophthalmic Tomography
+	'1.2.840.10008.5.1.4.1.1.77.1.6',	# VL Whole Slide Microscopy
+	'1.2.840.10008.5.1.4.1.1.481.2',	# RT Dose
+))
+
+
 # Coordinate System and Spatial Headers
 
 DCMCODE_REFERENCE_FRAME = ('0020', '0052')

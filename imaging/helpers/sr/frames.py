@@ -384,9 +384,19 @@ class SRFrameMixin:
 		return frame_write_plan(graph, diagnostics=self.diagnostics)
 
 	def _root_tail(self, plan):
+		'''	Root items written after the report template (`root_tail_items`).
+
+			@returns list of highdicom content items
+		'''
+		return self.root_tail_items(plan)
+
+	def root_tail_items(self, plan):
 		'''	Root items written after the report template: the declarations, then the preserved root items with the
 			frame containers in their slots (imported containers where they were read, generated ones after the last
-			imported one).
+			imported one). A subclass overrides this to leave out preserved root items that it writes elsewhere,
+			filtering the list of the base class so that the frame containers keep their slots.
+
+			@input plan (dict): the frame plan of the document being written (`declarations`, `containers`)
 
 			@returns list of highdicom content items
 		'''

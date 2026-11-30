@@ -41,6 +41,7 @@ from ...apisettings.sr.seriestag import DCMSR_MEASUREMENT_TEXT, DCMSR_MEASUREMEN
 from ...imaging.helpers.sr import SonadorComprehensiveSR3D, SonadorImagingMeasurementReport
 from ...imaging.helpers.sr.parse import srdoc_measurement_groups, srdoc_children
 from ...apisettings.sr.landmarks import srparse_landmark_set_group, ImageMetadata
+from ...test.fixtures import dcm_fixture_files_match
 from . import frames_fixtures as F
 from . import landmarks_fixtures as L
 
@@ -1795,9 +1796,8 @@ class LandmarkFixtureTestCase(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as directory:
 			L.write_fixtures(directory)
 			for name, (topic, _, _, _, _) in L.FIXTURES.items():
-				with open(os.path.join(directory, L.fixture_name(topic)), 'rb') as a, \
-						open(os.path.join(L.FIXTURES_DIR, L.fixture_name(topic)), 'rb') as b:
-					self.assertEqual(a.read(), b.read(), name)
+				self.assertTrue(dcm_fixture_files_match(os.path.join(directory, L.fixture_name(topic)),
+					os.path.join(L.FIXTURES_DIR, L.fixture_name(topic))), name)
 
 	def test_root_title_and_template_recorded(self):
 		for name, (topic, _, title, template, _) in L.FIXTURES.items():

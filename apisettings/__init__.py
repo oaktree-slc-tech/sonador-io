@@ -1,6 +1,7 @@
 from .media import *
 from .sr import *
 from .display_attrs import *
+from .image import *
 from .base import *
 from .sr.seriestag import *
 # `from .base import *` re-exports the data-class module `base.sr` under the name `sr`, shadowing the
