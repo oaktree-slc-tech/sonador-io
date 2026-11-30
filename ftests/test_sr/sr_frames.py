@@ -21,8 +21,12 @@ import pydicom
 from pydicom.dataset import Dataset
 from pydicom.sequence import Sequence
 
+from highdicom.sr.templates import Code
+
 from ...apisettings.base import ImageTransformMatrix, ReferenceFrame, FrameGraph, FrameConversionError, LengthMeasurement, \
 	AngleMeasurement, ArrowAnnotation, CircleMeasurement, circle_through_points, Geometry, DCMSR_GEOMETRY_DOMAIN_PATIENT, ImageCoord, ImageCoordCollection, VolumePointCollectionGroup, frame_unit, \
+	register_frame_unit, Unit, DCMSR_FRAME_UNITS, DCMSR_TRANSFORM_UNIT_SCALES, DCMSR_UNIT_MM, DCMSR_UNIT_M, DCMSR_UNIT_UM, DCMSR_UNIT_CM, \
+	DCMSR_UCUM_LENGTH_SCALES, DCMSR_UCUM_AREA_SCALES, circle_unit_scale, \
 	DCMSR_FRAME_NATIVE, DCMSR_FRAME_REGISTERED, DCMSR_FRAME_UNREGISTERED, DCMSR_FRAME_NOT_APPLICABLE
 from ...apisettings.sr import SRDiagnosticError, sr_diagnostics_with, srcontent_is_named, dcm_code_value, \
 	SR_CONDITION_FRAME_UID_COLLISION, SR_CONDITION_FRAME_EDGE_INVALID, SR_CONDITION_FRAME_EDGE_UNVERIFIED, \
@@ -34,10 +38,11 @@ from ...apisettings.sr import SRDiagnosticError, sr_diagnostics_with, srcontent_
 from ...apisettings.sr.frames import DCMSR_FRAME_CONTAINER, DCMSR_FRAME_EDGE, DCMSR_FRAME_PRIMARY, DCMSR_FRAME_LEGACY, \
 	DCMSR_FRAME_UNVERIFIED, DCMSR_FRAME_PARENT, DCMSR_FRAMES_MIN_VERSION
 from ...imaging.helpers.sr import SonadorComprehensiveSR3D, SonadorImagingMeasurementReport
+from ...test.fixtures import dcm_fixture_files_match, dcm_fixture_bytes_match
 from . import frames_fixtures as F
 
 
-__all__ = ['FramesCompositionOracleTestCase', 'FramesConstructorPathTestCase', 'FramesConventionTestCase', 'FramesUnitTestCase', 'FramesRepresentabilityTestCase', 'FramesImagingFrameTestCase',
+__all__ = ['FramesCompositionOracleTestCase', 'FramesConstructorPathTestCase', 'FramesConventionTestCase', 'FramesUnitTestCase', 'FramesUnitRegistryTestCase', 'FramesRepresentabilityTestCase', 'FramesImagingFrameTestCase',
 	'FramesPrimaryTestCase', 'FramesWriterPolicyTestCase', 'FramesRoundTripTestCase', 'FramesTrustAndDamageTestCase', 'FramesResaveTestCase',
 	'FramesPreservationTestCase', 'FramesEditTestCase', 'FramesAccessorTestCase', 'FramesPanelOracleTestCase', 'FramesCaseTableTestCase', 'FramesFixtureTestCase']
 
@@ -248,6 +253,84 @@ class FramesUnitTestCase(unittest.TestCase):
 		parsed = SonadorImagingMeasurementReport.from_sr(disk(report.create_sr()), imaging_frames=REFS)
 		self.assertEqual(by_uid(parsed, '2.25.46102').points, ((1.0, 2.0, 3.0), (4.0, 2.0, 3.0)))
 		self.assertEqual(parsed.frames.frame(b.uid).unit.ucum, 'm')
+
+
+class FramesUnitRegistryTestCase(unittest.TestCase):
+	def register(self, ucum, to_mm):
+		'''	Register a unit for one test: the registry and its derived tables are restored afterwards.
+		'''
+		def restore():
+			for table, key in ((DCMSR_FRAME_UNITS, ucum), (DCMSR_TRANSFORM_UNIT_SCALES, ucum), (DCMSR_UCUM_LENGTH_SCALES, ucum),
+					(DCMSR_UCUM_AREA_SCALES, '%s2' % ucum)):
+				table.pop(key, None)
+		self.addCleanup(restore)
+		return register_frame_unit(ucum, to_mm)
+
+	def test_contents_and_order(self):
+		self.assertIsInstance(DCMSR_FRAME_UNITS, OrderedDict)
+		self.assertEqual(list(DCMSR_FRAME_UNITS.items()),
+			[('mm', Unit('mm', 1.0)), ('m', Unit('m', 1000.0)), ('um', Unit('um', 0.001)), ('cm', Unit('cm', 10.0))])
+		self.assertEqual([DCMSR_FRAME_UNITS[c] for c in ('mm', 'm', 'um', 'cm')], [DCMSR_UNIT_MM, DCMSR_UNIT_M, DCMSR_UNIT_UM, DCMSR_UNIT_CM])
+		self.assertIsInstance(DCMSR_TRANSFORM_UNIT_SCALES, OrderedDict)
+		self.assertEqual(list(DCMSR_TRANSFORM_UNIT_SCALES.items()), [('mm', 1.0), ('m', 1000.0), ('um', 0.001), ('cm', 10.0)])
+
+	def test_lookup(self):
+		self.assertIs(frame_unit('cm'), DCMSR_UNIT_CM)
+		self.assertIs(frame_unit(DCMSR_UNIT_UM), DCMSR_UNIT_UM)
+		self.assertEqual(ReferenceFrame('2.25.46021', name='Centimetric', unit='cm').to_mm([(1, 2, 3)])[0], (10.0, 20.0, 30.0))
+		with self.assertRaisesRegex(ValueError, 'supported: mm, m, um, cm'):
+			frame_unit('ft')
+
+	def test_derived_tables(self):
+		self.assertIs(type(DCMSR_UCUM_LENGTH_SCALES), dict)
+		self.assertIs(type(DCMSR_UCUM_AREA_SCALES), dict)
+		self.assertEqual(DCMSR_UCUM_LENGTH_SCALES, {'um': 0.001, 'mm': 1.0, 'cm': 10.0, 'm': 1000.0})
+		self.assertEqual(DCMSR_UCUM_AREA_SCALES, {'um2': 1e-6, 'mm2': 1.0, 'cm2': 100.0, 'm2': 1e6})
+		self.assertEqual(circle_unit_scale(Code('cm', 'UCUM', 'centimeter'), 'length'), 10.0)
+		self.assertEqual(circle_unit_scale(Code('cm2', 'UCUM', 'square centimeter'), 'area'), 100.0)
+		self.assertIsNone(circle_unit_scale(Code('dm', 'UCUM', 'decimeter'), 'length'))
+
+	def test_register(self):
+		unit = self.register('dm', 100)
+		self.assertEqual(unit, Unit('dm', 100.0))
+		self.assertIs(frame_unit('dm'), unit)
+		self.assertEqual(list(DCMSR_FRAME_UNITS), ['mm', 'm', 'um', 'cm', 'dm'])
+		self.assertEqual((DCMSR_TRANSFORM_UNIT_SCALES['dm'], DCMSR_UCUM_LENGTH_SCALES['dm'], DCMSR_UCUM_AREA_SCALES['dm2']), (100.0, 100.0, 10000.0))
+		self.assertEqual(ReferenceFrame('2.25.46022', name='Decimetric', unit='dm').unit, unit)
+		self.assertEqual(ImageTransformMatrix(np.identity(4), source_unit='dm').source_unit, 'dm')
+		self.assertEqual(circle_unit_scale(Code('dm', 'UCUM', 'decimeter'), 'length'), 100.0)
+
+	def test_register_again(self):
+		unit = self.register('dm', 100.0)
+		self.assertIs(register_frame_unit('dm', 100), unit)
+		self.assertIs(register_frame_unit('mm', 1.0), DCMSR_UNIT_MM)
+		self.assertEqual(list(DCMSR_FRAME_UNITS), ['mm', 'm', 'um', 'cm', 'dm'])
+
+	def test_conflict_refused(self):
+		with self.assertRaises(ValueError):
+			register_frame_unit('cm', 100.0)
+		self.assertIs(frame_unit('cm'), DCMSR_UNIT_CM)
+		self.assertEqual(DCMSR_UCUM_AREA_SCALES['cm2'], 100.0)
+
+	def test_invalid_refused(self):
+		for ucum, to_mm in (('dm', 0), ('dm', -100.0), ('dm', float('inf')), ('dm', float('nan')), ('dm', None), ('dm', 'wide'),
+				('dm', True), ('', 100.0), (None, 100.0)):
+			with self.assertRaises(ValueError, msg=(ucum, to_mm)):
+				register_frame_unit(ucum, to_mm)
+		self.assertEqual(list(DCMSR_FRAME_UNITS), ['mm', 'm', 'um', 'cm'])
+
+	def test_centimetre_frame_round_trip(self):
+		report = new_report()
+		frame = report.frames.add_frame(ReferenceFrame('2.25.46031', name='Centimetric', unit='cm'))
+		report.frames.add_edge(F.SHIFT, frame, P)
+		point = frame.to_mm([(0.1, 0.2, 0.3)])[0]
+		report.measurements = [LengthMeasurement([point, (4.0, 2.0, 3.0)], frame_of_reference_uid=frame.uid, tracking_uid='2.25.46032')]
+		parsed = SonadorImagingMeasurementReport.from_sr(disk(report.create_sr()), imaging_frames=REFS)
+		got = parsed.frames.frame(frame.uid)
+		self.assertEqual((got.name, got.unit, got.name_source), ('Centimetric', DCMSR_UNIT_CM, 'container'))
+		self.assertEqual(conditions(parsed, SR_CONDITION_FRAME_NODE_INVALID), [])
+		self.assertEqual(by_uid(parsed, '2.25.46032').points, ((1.0, 2.0, 3.0), (4.0, 2.0, 3.0)))
+		self.assertTrue(np.allclose(parsed.frames.convert([(1.0, 2.0, 3.0)], frame.uid, P)[0], report.frames.convert([(1.0, 2.0, 3.0)], frame, P)[0]))
 
 
 # ---- items 4 to 7 ----
@@ -1341,9 +1424,49 @@ class FramesFixtureTestCase(unittest.TestCase):
 			committed = sorted(os.listdir(F.FIXTURES_DIR))
 			self.assertEqual(sorted(os.listdir(directory)), committed)
 			for name in committed:
-				with open(os.path.join(directory, name), 'rb') as a, open(os.path.join(F.FIXTURES_DIR, name), 'rb') as b:
-					self.assertEqual(a.read(), b.read(), name)
+				self.assertTrue(dcm_fixture_files_match(os.path.join(directory, name), os.path.join(F.FIXTURES_DIR, name)), name)
 		self.assertEqual(len(done) + 1, len(committed))
+
+	def test_fixture_comparison_ignores_the_highdicom_version_only(self):
+		name = sorted(n for n in os.listdir(F.FIXTURES_DIR) if n.endswith('.dcm'))[0]
+		with open(os.path.join(F.FIXTURES_DIR, name), 'rb') as handle:
+			committed = handle.read()
+
+		def rewritten(change):
+			ds = pydicom.dcmread(io.BytesIO(committed))
+			change(ds)
+			return F.tobytes(ds)
+
+		def other_version(ds):
+			ds.file_meta.ImplementationVersionName = 'highdicom9.9.9'
+			for item in ds.ContributingEquipmentSequence:
+				item.SoftwareVersions = '9.9.9'
+
+		def other_description(ds):
+			ds.SeriesDescription = 'changed'
+
+		self.assertTrue(dcm_fixture_bytes_match(rewritten(other_version), committed))
+		self.assertFalse(dcm_fixture_bytes_match(rewritten(other_description), committed))
+
+	def test_fixture_comparison_checks_the_committed_bytes_as_stored(self):
+		name = sorted(n for n in os.listdir(F.FIXTURES_DIR) if n.endswith('.dcm'))[0]
+		with open(os.path.join(F.FIXTURES_DIR, name), 'rb') as handle:
+			committed = handle.read()
+		ds = pydicom.dcmread(io.BytesIO(committed))
+		ds.file_meta.ImplementationVersionName = 'highdicom9.9.9'
+		generated = F.tobytes(ds)
+		self.assertTrue(dcm_fixture_bytes_match(generated, committed))
+
+		# File Meta Information Group Length (0002,0000) follows the 128 byte preamble and "DICM": tag, VR "UL",
+		# length 4, then the value
+		self.assertEqual(committed[132:140], bytes((2, 0, 0, 0)) + b'UL' + bytes((4, 0)))
+		length = int.from_bytes(committed[140:144], 'little')
+		corrupted = committed[:140] + (length + 2).to_bytes(4, 'little') + committed[144:]
+		self.assertFalse(dcm_fixture_bytes_match(generated, corrupted))
+		self.assertFalse(dcm_fixture_bytes_match(committed, corrupted))
+
+		# A stray byte after the data set
+		self.assertFalse(dcm_fixture_bytes_match(generated, committed + bytes(1)))
 
 	def test_case_table_names_every_fixture(self):
 		with open(os.path.join(F.FIXTURES_DIR, F.CASES_FILE)) as handle:

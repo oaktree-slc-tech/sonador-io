@@ -27,15 +27,18 @@ from ...servers import SonadorServer
 from ...apisettings.base import Finding, ImageReference
 from ...apisettings.sr.seriestag import SONADOR_MEASUREMENT_TYPE_SERIES_TAG
 from ...imaging.orthanc import ImagingStudyCollection, ImagingSeriesCollection, ImagingStudy, ImagingSeries
-from ...imaging.orthanc.base import DcmInstance
+from ...imaging.orthanc.base import DcmInstance, imaging_series_collection
+from ...apisettings.sr import srcontent_is_named, DCMSR_PERSON_OBSERVER_NAME
+from highdicom.sr.value_types import TextContentItem
+from highdicom.sr.enum import RelationshipTypeValues
 from ...imaging.orthanc.sr import DcmSRSeriesCollection, DcmSRSeries, DcmSRInstance
 from ...imaging.helpers.sr import SonadorComprehensiveSR3D, SonadorImagingMeasurementReport
 from ...test.fakes import IMAGESERVER_JSON, FakeResponse
 from .sr_seriestag import new_model, synthetic_reference, roundtrip, tobytes, TAG_REJECT, TAG_METAL, TAG_ACCEPT, SYNTHETIC, PROCEDURE, \
-	MR_IMAGE_STORAGE
+	MR_IMAGE_STORAGE, evidence_dataset
 
 
-__all__ = ['RetrievalBudgetTestCase', 'EvidenceUidBudgetTestCase']
+__all__ = ['RetrievalBudgetTestCase', 'EvidenceUidBudgetTestCase', 'ModelConversionTestCase', 'ReportObserverHookTestCase']
 
 
 def setUpModule():
@@ -644,3 +647,103 @@ class EvidenceUidBudgetTestCase(unittest.TestCase):
 
 if __name__ == '__main__':
 	unittest.main()
+
+
+class ModelConversionTestCase(unittest.TestCase):
+	'''	A series a query returns as a plain imaging series is read as an SR series without a request, the file
+		of an instance is fetched unparsed, and the index entry of a resource is cleared through public methods
+	'''
+	def setUp(self):
+		self.server = SonadorServer('https://sonador.invalid', apitoken='token', verify=False)
+		self.iserver = self.server.imageserver_modelinstance_from_json(dict(IMAGESERVER_JSON))
+		self.pacs = MockPacs(self.iserver)
+		self.study = self.server._init_dataclass_from_json(ImagingStudyCollection, [dict(self.pacs.resources['study-1'])], pacs=self.iserver)[0]
+
+	def plain_series(self, pk):
+		return self.server._init_dataclass_from_json(ImagingSeries, dict(self.pacs.resources[pk]), pacs=self.iserver, study=self.study)
+
+	def test_as_series_builds_the_other_model_without_a_request(self):
+		sx = self.plain_series('sx-sra')
+		self.assertNotIsInstance(sx, DcmSRSeries)
+		before = len(self.pacs.requests)
+		sr_series = sx.as_series(DcmSRSeries)
+		self.assertIsInstance(sr_series, DcmSRSeries)
+		self.assertEqual((sr_series.pk, sr_series.series_uid), (sx.pk, sx.series_uid))
+		self.assertIs(sr_series.parent, self.study)
+		self.assertIs(sr_series.pacs, self.iserver)
+		self.assertEqual(len(self.pacs.requests), before)
+		self.assertIs(sr_series.as_series(DcmSRSeries), sr_series)
+		self.assertEqual(sr_series.instances, ['sr-a1', 'sr-a2'])
+
+	def test_series_collection_of_another_class(self):
+		series = [self.plain_series(pk) for pk in ('sx-sra', 'sx-srb')]
+		before = len(self.pacs.requests)
+		collection = imaging_series_collection(series, DcmSRSeriesCollection, study=self.study)
+		self.assertIsInstance(collection, DcmSRSeriesCollection)
+		self.assertEqual([sx.pk for sx in collection], ['sx-sra', 'sx-srb'])
+		self.assertTrue(all(isinstance(sx, DcmSRSeries) for sx in collection))
+		self.assertEqual(len(self.pacs.requests), before)
+		self.assertEqual(len(imaging_series_collection([], DcmSRSeriesCollection, pacs=self.iserver)), 0)
+		with self.assertRaises(ValueError):
+			imaging_series_collection([], DcmSRSeriesCollection)
+
+	def test_filedata_returns_the_stored_file(self):
+		instance = self.server._init_dataclass_from_json(DcmInstance, dict(self.pacs.resources['dcm-ct-1']), pacs=self.iserver)
+		before = self.pacs.count('GET', '/file')
+		data = instance.filedata()
+		self.assertEqual(data.read(), self.pacs.files['dcm-ct-1'])
+		self.assertEqual(self.pacs.count('GET', '/file'), before + 1)
+
+	def test_clear_index_makes_one_delete_request(self):
+		calls = []
+		self.iserver._request_delete = lambda url, error_msg=None, headers=None, **kwargs: calls.append(url) or FakeResponse({}, url=url)
+		sx = self.plain_series('sx-ct')
+		sx.clear_index()
+		self.assertEqual(len(calls), 1)
+		sx._clear_index()
+		self.assertEqual(calls[0], calls[1])
+
+
+class ReportObserverHookTestCase(unittest.TestCase):
+	'''	A report subclass adds items to the person observer and leaves preserved root items out of the tail
+	'''
+	LOGIN = CodedConcept('121009', 'DCM', "Person Observer's Organization Name")
+
+	def report_class(self):
+		login = self.LOGIN
+
+		class ObserverReport(SonadorImagingMeasurementReport):
+			def person_observer_items(self, person_observer):
+				return [TextContentItem(name=login, value='Clinic of %s' % person_observer,
+					relationship_type=RelationshipTypeValues.HAS_OBS_CONTEXT)]
+
+		return ObserverReport
+
+	def test_items_follow_the_person_observer_name(self):
+		context = self.report_class()(findings=[MockPacs.finding(TAG_REJECT, X)], report_procedure=PROCEDURE,
+			person_observer='Observer^Test').observation_context()
+		index = next(i for i, item in enumerate(context) if srcontent_is_named(item, DCMSR_PERSON_OBSERVER_NAME))
+		self.assertTrue(srcontent_is_named(context[index + 1], self.LOGIN))
+		self.assertEqual(context[index + 1].TextValue, 'Clinic of Observer^Test')
+
+	def test_base_report_and_omitted_observer_add_nothing(self):
+		base = new_model([MockPacs.finding(TAG_REJECT, X)]).observation_context()
+		self.assertFalse(any(srcontent_is_named(item, self.LOGIN) for item in base))
+		omitted = self.report_class()(findings=[MockPacs.finding(TAG_REJECT, X)], report_procedure=PROCEDURE,
+			person_observer='Observer^Test').observation_context(person_observer='')
+		self.assertFalse(any(srcontent_is_named(item, self.LOGIN) for item in omitted))
+		self.assertFalse(any(srcontent_is_named(item, DCMSR_PERSON_OBSERVER_NAME) for item in omitted))
+
+	def test_root_tail_items_is_the_documented_override(self):
+		seen = []
+
+		class TailReport(SonadorImagingMeasurementReport):
+			def root_tail_items(self, plan):
+				items = super().root_tail_items(plan)
+				seen.append(len(items))
+				return items
+
+		report = TailReport(findings=[MockPacs.finding(TAG_REJECT, X)], report_procedure=PROCEDURE, dcm_evidence=[evidence_dataset()],
+			person_observer='Observer^Test')
+		report.create_sr(record_instances=True, previous=None)
+		self.assertEqual(len(seen), 1)

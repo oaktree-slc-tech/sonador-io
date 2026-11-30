@@ -32,12 +32,12 @@ HIGHDICOM_FORK_INDEX_URL = 'https://code.oak-tree.tech/api/v4/projects/335/packa
 # ImportError raised by `require_oaktree_highdicom`. The installable constraint is declared by the
 # packaging repository (packages/sonador, `setup.py`), which is updated alongside this value when
 # a new fork build is published.
-HIGHDICOM_FORK_VERSION = '0.28.2.post2'
+HIGHDICOM_FORK_VERSION = '0.29.0.post1'
 HIGHDICOM_FORK_REQUIREMENT = '%s==%s' % (HIGHDICOM_DISTRIBUTION, HIGHDICOM_FORK_VERSION)
 
 
 def highdicom_dist_version():
-	'''	Installed highdicom distribution version (e.g. "0.28.2.post2"), or None if the
+	'''	Installed highdicom distribution version (e.g. "0.29.0.post1"), or None if the
 		package metadata is not available.
 	'''
 	try:

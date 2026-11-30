@@ -406,7 +406,55 @@ class RegistryTestCase(unittest.TestCase):
 
 	def test_data_classes_live_in_base_sr(self):
 		self.assertIs(Finding, FindingFromModule)
-		self.assertEqual(Finding.__module__, 'sonador.apisettings.base.sr')
+		self.assertEqual(Finding.__module__, 'sonador.apisettings.base.sr.findings')
+
+	def test_base_sr_package_exports_its_submodules(self):
+		import importlib
+		from ... import apisettings
+		from ...apisettings import base
+		from ...apisettings.base import sr as base_sr
+		submodules = ('core', 'geometry', 'frames', 'findings', 'measurements', 'circle', 'bidirectional', 'arrow',
+			'groups', 'landmarks')
+		for name in submodules:
+			module = importlib.import_module('%s.%s' % (base_sr.__name__, name))
+			defined = [attr for attr, value in vars(module).items()
+				if getattr(value, '__module__', None) == module.__name__ and not attr.startswith('_')]
+			self.assertTrue(defined, name)
+			for attr in defined:
+				with self.subTest(module=name, name=attr):
+					self.assertIs(getattr(base_sr, attr), getattr(module, attr))
+					self.assertIs(getattr(base, attr), getattr(module, attr))
+					self.assertIs(getattr(apisettings, attr), getattr(module, attr))
+			# a star import gives the data classes, not the submodules
+			self.assertNotIn(name, base_sr.__all__)
+			self.assertFalse(hasattr(base, name), name)
+		self.assertIs(apisettings.sr, importlib.import_module('%s.sr' % apisettings.__name__))
+
+	def test_settings_packages_keep_every_former_name(self):
+		import importlib, json
+		with open(os.path.join(FIXTURES, 'sonador-io.apisettings-namespaces.2026-1130.json')) as handle:
+			namespaces = json.load(handle)['namespaces']
+		self.assertEqual(sorted(namespaces), ['sonador.apisettings', 'sonador.apisettings.base', 'sonador.apisettings.base.sr',
+			'sonador.apisettings.sr'])
+		root = __name__.split('.ftests.')[0]
+		for name, former in namespaces.items():
+			module = importlib.import_module(root + name[len('sonador'):])
+			missing = [attr for attr in former if not hasattr(module, attr)]
+			self.assertEqual(missing, [], name)
+
+		# A data class or function of the SR package is one object, whichever package it is imported from
+		from ... import apisettings
+		from ...apisettings import base
+		from ...apisettings.base import sr as base_sr
+		shared = 0
+		for attr in namespaces['sonador.apisettings.base.sr']:
+			value = getattr(base_sr, attr)
+			if not attr.startswith('_') and str(getattr(value, '__module__', '')).startswith(base_sr.__name__):
+				self.assertIs(getattr(base, attr), value, attr)
+				self.assertIs(getattr(apisettings, attr), value, attr)
+				shared += 1
+		self.assertGreater(shared, 50)
+		self.assertIs(base_sr._measurement_class, base_sr.BidirectionalMeasurement)
 
 	def test_templates(self):
 		self.assertEqual((SONADOR_SR_TEMPLATE_ID, SONADOR_SR_MAPPING_RESOURCE), ('Sonador-SR.1500', 'Sonador-SR'))

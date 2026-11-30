@@ -277,7 +277,7 @@ class FrameConversionTestCase(unittest.TestCase):
 
 	def test_unknown_unit_refused(self):
 		with self.assertRaises(ValueError):
-			self.transform(source_unit='cm')
+			self.transform(source_unit='ft')
 
 	def test_scale_refused_naming_the_check(self):
 		matrix = self.MATRIX.copy()

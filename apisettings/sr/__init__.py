@@ -55,293 +55,12 @@ from ..base import ImageCoord, ImageCoordCollection, PixelCoord, ImageTransformM
 	DCMHEADER_REFERENCE_FRAME_TRANFORM_COMMENT, DCMHEADER_MATRIX_USED_FIDUCIALS, DCMHEADER_SR_REF_IMAGES_SEQ, \
 	SONADOR_SCHEME_VERSION_02, DCMHEADER_CONCEPT_CODE_SEQUENCE, DCMHEADER_SR_VALUE_TYPE
 
+from ..base.headers import dcm_header_value
+from ..base.tracking import measurement_tool_for_type
+from ..base.concepts import *
+from ..base.diagnostics import *
+
 logger = logging.getLogger(__name__)
-
-DCM_CODED_CONCEPT_HEADERS = (DCMHEADER_CODE_VALUE, DCMHEADER_CODING_SCHEME_DESIGNATOR,
-	DCMHEADER_CODE_MEANING, DCMHEADER_CODING_SCHEME_VERSION)
-DCM_CODED_CONCEPT_MAPPING = {
-	'value': DCMHEADER_CODE_VALUE,
-	'scheme_designator': DCMHEADER_CODING_SCHEME_DESIGNATOR,
-	'meaning': DCMHEADER_CODE_MEANING,
-	'scheme_version': DCMHEADER_CODING_SCHEME_VERSION,
-}
-
-# Code value attributes (PS3.3 Table 8.8-1a). Writers select one by convention, readers accept any:
-# `URNCodeValue` for a URN or URL, `CodeValue` up to 16 characters, `LongCodeValue` beyond. Values and
-# meanings are written verbatim at any length; the DICOM VR limits are followed by convention, not
-# enforced (an overlength value or meaning is an `info` diagnostic on read).
-DCM_CODE_VALUE_ATTRIBUTES = (DCMHEADER_CODE_VALUE, DCMHEADER_LONG_CODE_VALUE, DCMHEADER_URN_CODE_VALUE)
-DCM_CODE_VALUE_MAX_LENGTH = 16
-DCM_CODE_MEANING_MAX_LENGTH = 64
-DCM_URN_CODE_VALUE_RE = re.compile(r'^(urn:|[a-z][a-z0-9+.\-]*://)', re.IGNORECASE)
-
-# Value types whose Concept Name Code Sequence is optional (PS3.3 C.17.3, Type 1C)
-DCMSR_VALUE_TYPES_OPTIONAL_NAME = frozenset(('IMAGE', 'COMPOSITE', 'SCOORD', 'SCOORD3D', 'TCOORD', 'WAVEFORM'))
-DCMHEADER_SR_REFERENCED_CONTENT_ITEM_IDENTIFIER = 'ReferencedContentItemIdentifier'
-
-
-def dcm_code_value_attribute(value):
-	'''	Attribute a code value is written to by convention: `URNCodeValue` for a URN or URL,
-		`CodeValue` up to 16 characters, `LongCodeValue` beyond.
-
-		@input value (str): the code value; None counts as empty
-		@returns str: the attribute keyword
-	'''
-	text = '' if value is None else str(value)
-	if DCM_URN_CODE_VALUE_RE.match(text):
-		return DCMHEADER_URN_CODE_VALUE
-	return DCMHEADER_LONG_CODE_VALUE if len(text) > DCM_CODE_VALUE_MAX_LENGTH else DCMHEADER_CODE_VALUE
-
-
-def dcm_code_value(code):
-	'''	Code value of a coded concept dataset (or simplified-tags dictionary), from whichever of the
-		three value attributes carries it.
-
-		@returns str, or None when none of the attributes is present
-	'''
-	from ...imaging.helpers.headers import dcm_header_value
-	for attr in DCM_CODE_VALUE_ATTRIBUTES:
-		value = dcm_header_value(code, attr)
-		if value is not None:
-			return str(value)
-	return None
-
-
-def dcm_code_matches(code, expected):
-	'''	Whether a coded concept dataset carries the value and scheme designator of `expected`,
-		whatever the scheme version and the value attribute used.
-
-		@input code (pydicom.Dataset or dict): the coded concept checked
-		@input expected (Code, CodedConcept, pydicom.Dataset or dict): the concept matched; without a
-			scheme designator only the value is compared
-
-		@returns bool: False when either is None
-	'''
-	if code is None or expected is None:
-		return False
-	from ...imaging.helpers.headers import dcm_header_value
-	expected_value = getattr(expected, 'value', None) if not isinstance(expected, (dict, DcmDataset)) else dcm_code_value(expected)
-	expected_scheme = getattr(expected, 'scheme_designator', None) if not isinstance(expected, (dict, DcmDataset)) \
-		else dcm_header_value(expected, DCMHEADER_CODING_SCHEME_DESIGNATOR)
-	return dcm_code_value(code) == (None if expected_value is None else str(expected_value)) \
-		and (expected_scheme is None or dcm_header_value(code, DCMHEADER_CODING_SCHEME_DESIGNATOR) == expected_scheme)
-
-
-def srcontent_name(item):
-	'''	Concept name of a content item: the first item of its Concept Name Code Sequence.
-
-		@returns pydicom.Dataset, or None for an item without a concept name
-	'''
-	from ...imaging.helpers.headers import dcm_header_value
-	names = dcm_header_value(item, DCMHEADER_CONCEPT_CODE_SEQUENCE)
-	return names[0] if names else None
-
-
-def srcontent_is_named(item, code):
-	'''	Whether a content item's concept name matches `code` by value and scheme designator.
-
-		@returns bool
-	'''
-	return dcm_code_matches(srcontent_name(item), code)
-
-
-def srcontent_is_by_reference(item):
-	'''	Whether a content item is a by-reference relationship: it carries a Referenced Content Item
-		Identifier instead of a value. Such items are preserved by the reader and refused by the
-		writers, since rewriting the content tree would invalidate their target.
-
-		@returns bool
-	'''
-	from ...imaging.helpers.headers import dcm_header_value
-	return dcm_header_value(item, DCMHEADER_SR_REFERENCED_CONTENT_ITEM_IDENTIFIER) is not None
-
-
-def srcontent_holds_by_reference(item):
-	'''	Whether a content item is a by-reference relationship or holds one anywhere in its subtree
-		(a preserved unknown CONTAINER may carry one). Used wherever a preserved item decides whether
-		the document can be rewritten.
-
-		@returns bool
-	'''
-	from ...imaging.helpers.headers import dcm_header_value
-	if srcontent_is_by_reference(item):
-		return True
-	return any(srcontent_holds_by_reference(child) for child in (dcm_header_value(item, 'ContentSequence') or []))
-
-
-# Parse diagnostics: `info` never fails anything; `strict=True` raises on `warning` (legacy repairs,
-# document class upgrades) and `error` (dropped items, refused rewrites).
-SR_DIAGNOSTIC_INFO = 'info'
-SR_DIAGNOSTIC_WARNING = 'warning'
-SR_DIAGNOSTIC_ERROR = 'error'
-SR_DIAGNOSTIC_SEVERITIES = (SR_DIAGNOSTIC_INFO, SR_DIAGNOSTIC_WARNING, SR_DIAGNOSTIC_ERROR)
-SR_DIAGNOSTIC_STRICT_SEVERITIES = (SR_DIAGNOSTIC_WARNING, SR_DIAGNOSTIC_ERROR)
-SR_DIAGNOSTIC_LOG_LEVELS = {
-	SR_DIAGNOSTIC_INFO: logging.INFO, SR_DIAGNOSTIC_WARNING: logging.WARNING, SR_DIAGNOSTIC_ERROR: logging.ERROR }
-
-# Conditions
-SR_CONDITION_MISSING_RELATIONSHIP = 'missing-relationship-type'
-SR_CONDITION_SELECTED_FROM_IMAGE = 'selected-from-image-reference'
-SR_CONDITION_VERSION_EQUALS_DESIGNATOR = 'coding-scheme-version-equals-designator'
-SR_CONDITION_UNDEFINED_SCHEME_VERSION = 'undefined-scheme-version'
-SR_CONDITION_GROUP_LEVEL_PROPERTIES = 'group-level-properties'
-SR_CONDITION_OVERLENGTH_CODE_VALUE = 'overlength-code-value'
-SR_CONDITION_OVERLENGTH_CODE_MEANING = 'overlength-code-meaning'
-SR_CONDITION_PLACEHOLDER_PERSON_OBSERVER = 'placeholder-person-observer'
-SR_CONDITION_INVALID_DISPLAY_COLOR = 'invalid-display-color'
-SR_CONDITION_ITEM_DROPPED = 'content-item-dropped'
-SR_CONDITION_GROUP_WITHOUT_FINDING = 'series-tag-group-without-finding'
-SR_CONDITION_BY_REFERENCE_ITEM = 'by-reference-item'
-SR_CONDITION_DOCUMENT_CLASS_UPGRADED = 'document-class-upgraded'
-SR_CONDITION_PREDECESSOR_CHAIN_UNVERIFIED = 'predecessor-chain-unverified'
-SR_CONDITION_UID_ORDER_TIE_BREAK = 'sop-instance-uid-order-tie-break'
-SR_CONDITION_SHARED_TRACKING_UID = 'shared-tracking-uid'
-SR_CONDITION_UNSUPPORTED_TEMPLATE = 'unsupported-template'
-SR_CONDITION_UNKNOWN_TRACKING_ID = 'unknown-tracking-identifier'
-SR_CONDITION_UNRESOLVED_REFERENCE = 'unresolved-image-reference'
-SR_CONDITION_ROOT_VALUE_TYPE_MISSING = 'root-value-type-missing'
-SR_CONDITION_EMPTY_REPORT_CONTENT = 'empty-report-content'
-SR_CONDITION_MEASUREMENT_VALUE_MISMATCH = 'measurement-value-mismatch'
-SR_CONDITION_MEASUREMENT_VALUE_UNVERIFIED = 'measurement-value-unverified'
-SR_CONDITION_MEASUREMENT_UNCALIBRATED = 'measurement-uncalibrated'
-SR_CONDITION_MEASUREMENT_NOT_COMPUTABLE = 'measurement-not-computable'
-SR_CONDITION_MEASUREMENT_WITHOUT_VALUE = 'measurement-without-value'
-SR_CONDITION_MEASUREMENT_READ_AS_GENERIC = 'measurement-read-as-generic'
-SR_CONDITION_FOREIGN_MEASUREMENT_LABEL = 'foreign-measurement-label'
-SR_CONDITION_DEGENERATE_GEOMETRY = 'degenerate-geometry'
-SR_CONDITION_INVALID_GEOMETRY = 'invalid-measurement-geometry'
-SR_CONDITION_SCOORD3D_WITHOUT_FRAME = 'scoord3d-without-frame-of-reference'
-SR_CONDITION_ANGLE_MIDDLE_POINTS_DIFFER = 'angle-middle-points-differ'
-SR_CONDITION_UNREGISTERED_VIEW = 'unregistered-view-value'
-SR_CONDITION_INVALID_DRAWING_PLANE = 'invalid-drawing-plane'
-SR_CONDITION_PROVENANCE_ON_IMAGE_DOMAIN = 'patient-provenance-on-image-domain'
-SR_CONDITION_UNKNOWN_SOURCE_SERIES = 'unknown-source-series'
-SR_CONDITION_LEGACY_CIRCLE = 'legacy-circle-scoord3d'
-SR_CONDITION_QUALIFIER_DROPPED = 'measurement-qualifier-dropped'
-SR_CONDITION_AXES_NOT_ORDERED = 'axes-not-ordered'
-SR_CONDITION_AXES_UNITS_DIFFER = 'axes-units-differ'
-SR_CONDITION_STATISTICS_DROPPED = 'statistics-dropped'
-SR_CONDITION_CONSTRUCTION_POINTS_DROPPED = 'construction-points-dropped'
-SR_CONDITION_ARROW_LEGACY_GEOMETRY = 'arrow-legacy-geometry'
-SR_CONDITION_ARROW_LABEL_FROM_FINDING_SITE = 'arrow-label-from-finding-site'
-SR_CONDITION_ARROW_LABEL_FROM_COMMENT = 'arrow-label-from-comment'
-SR_CONDITION_ARROW_WITHOUT_LABEL = 'arrow-without-label'
-SR_CONDITION_DEGENERATE_ARROW = 'degenerate-arrow'
-SR_CONDITION_ARROW_READ_AS_FINDING = 'arrow-read-as-finding'
-SR_CONDITION_FRAME_UID_COLLISION = 'frame-uid-collision'
-SR_CONDITION_FRAME_EDGE_INVALID = 'frame-edge-invalid'
-SR_CONDITION_FRAME_EDGE_UNVERIFIED = 'frame-edge-unverified'
-SR_CONDITION_FRAME_NODE_QUARANTINED = 'frame-node-quarantined'
-SR_CONDITION_FRAME_STATUS_CONFLICT = 'frame-status-conflict'
-SR_CONDITION_FRAME_STATUS_DEMOTED = 'frame-status-demoted'
-SR_CONDITION_FRAME_EDGE_LEGACY = 'frame-edge-legacy'
-SR_CONDITION_FRAME_NODE_INVALID = 'frame-node-invalid'
-SR_CONDITION_FRAME_NODE_CONFLICT = 'frame-node-conflict'
-SR_CONDITION_FRAME_NODE_MENTIONED_ONLY = 'frame-node-mentioned-only'
-SR_CONDITION_FRAME_PRIMARY_UNRESOLVED = 'frame-primary-unresolved'
-SR_CONDITION_FRAME_PRIMARY_INVALID = 'frame-primary-invalid'
-SR_CONDITION_FRAME_PRIMARY_CHANGED = 'frame-primary-changed'
-SR_CONDITION_LEGACY_TARGET_CHANGE = 'legacy-target-change'
-SR_CONDITION_UNKNOWN_FRAME = 'unknown-frame'
-SR_CONDITION_FRAME_CONVENTION_AMBIGUOUS = 'frame-convention-ambiguous'
-SR_CONDITION_FRAME_POLICY_REFUSED = 'frame-policy-refused'
-SR_CONDITION_LANDMARK_RESERVED_CONCEPT = 'landmark-reserved-concept'
-SR_CONDITION_LANDMARK_LABEL_UNREPRESENTABLE = 'landmark-label-unrepresentable'
-SR_CONDITION_LANDMARK_LABEL_DUPLICATE = 'landmark-label-duplicate'
-SR_CONDITION_LANDMARK_LABEL_DUPLICATE_DROPPED = 'landmark-label-duplicate-dropped'
-SR_CONDITION_LANDMARK_TYPE_ABSENT = 'landmark-type-absent'
-SR_CONDITION_LANDMARK_TYPE_UNKNOWN = 'landmark-type-unknown'
-SR_CONDITION_LANDMARK_PIXEL_ORIGIN_UNSUPPORTED = 'landmark-pixel-origin-unsupported'
-SR_CONDITION_LANDMARK_SET_EMPTY = 'landmark-set-empty'
-SR_CONDITION_LANDMARK_SET_READ_AS_GROUP = 'landmark-set-read-as-group'
-SR_CONDITION_LANDMARK_SET_WITHOUT_NAME = 'landmark-set-without-name'
-SR_CONDITION_LANDMARK_WITHOUT_POINT = 'landmark-without-point'
-SR_CONDITION_LANDMARK_POINT_AMBIGUOUS = 'landmark-point-ambiguous'
-SR_CONDITION_LANDMARK_POINT_INVALID = 'landmark-point-invalid'
-SR_CONDITION_LANDMARK_IMAGE_REFERENCE_MISSING = 'landmark-image-reference-missing'
-SR_CONDITION_LANDMARK_IMAGE_REFERENCE_AMBIGUOUS = 'landmark-image-reference-ambiguous'
-SR_CONDITION_LANDMARK_POINT_OUT_OF_BOUNDS = 'landmark-point-out-of-bounds'
-SR_CONDITION_LANDMARK_SET_MIXED_FRAMES = 'landmark-set-mixed-frames'
-SR_CONDITION_DUPLICATE_FIDUCIAL_UID = 'duplicate-fiducial-uid'
-SR_CONDITION_LANDMARK_IDENTITY_PROVISIONAL = 'landmark-identity-provisional'
-SR_CONDITION_LANDMARK_SOURCE_SERIES_UNKNOWN = 'landmark-source-series-unknown'
-SR_CONDITION_LANDMARK_CONVERSION_OPAQUE_GEOMETRY = 'landmark-conversion-opaque-geometry'
-SR_CONDITION_LANDMARK_LEGACY_COLLECTION = 'landmark-legacy-collection'
-SR_CONDITION_LANDMARK_LEGACY_MIGRATED = 'landmark-legacy-migrated'
-SR_CONDITION_LANDMARK_LEGACY_NOT_MIGRATABLE = 'landmark-legacy-not-migratable'
-SR_CONDITION_LANDMARK_SET_INVALID = 'landmark-set-invalid'
-
-# Timepoints (`sonador.imaging.helpers.timepoint`): conditions of a timepoint item, of the documents of one SR series
-# and of the members of one timepoint
-SR_CONDITION_TIMEPOINT_MULTIPLE_ITEMS = 'timepoint-multiple-items'
-SR_CONDITION_TIMEPOINT_MISSING_UID = 'timepoint-missing-uid'
-SR_CONDITION_TIMEPOINT_INVALID_DATE = 'timepoint-invalid-date'
-SR_CONDITION_TIMEPOINT_SERIES_CONFLICT = 'timepoint-series-conflict'
-SR_CONDITION_TIMEPOINT_ATTRIBUTE_MISMATCH = 'timepoint-attribute-mismatch'
-
-
-class SRDiagnostic(namedtuple('SRDiagnostic', ('severity', 'condition', 'path', 'value', 'message'))):
-	'''	One condition met while reading or writing a DICOM-SR document. `info` records a fact,
-		`warning` a repair the reader made, `error` a content item that was dropped or a rewrite that
-		was refused.
-
-		@property severity (str): `info`, `warning` or `error`
-		@property condition (str): condition code (`SR_CONDITION_*`)
-		@property path (str): location in the content tree (tracking UID, concept, item index), or None
-		@property value: offending value, if any
-		@property message (str): description
-	'''
-	__slots__ = ()
-
-	def __str__(self):
-		return '[%s] %s%s: %s' % (self.severity, self.condition, (' at %s' % self.path) if self.path else '', self.message)
-
-
-class SRDiagnosticError(ValueError):
-	'''	Raised in strict mode for a `warning` or `error` diagnostic, and by the writers for a document
-		that cannot be rewritten (a by-reference content item).
-
-		@property diagnostic (SRDiagnostic): the diagnostic raised
-	'''
-	def __init__(self, diagnostic):
-		self.diagnostic = diagnostic
-		super().__init__(str(diagnostic))
-
-
-def sr_diagnostic(diagnostics, severity, condition, message, path=None, value=None, strict=False):
-	'''	Record a diagnostic: appended to `diagnostics` when a list is given, logged at the level of
-		its severity and, in strict mode, raised for `warning` and `error`.
-
-		@input diagnostics (list or None): list the diagnostic is appended to
-		@input severity (str): `info`, `warning` or `error`
-		@input condition (str): condition code (`SR_CONDITION_*`)
-		@input message (str): description
-		@input path (str, default=None): location in the content tree
-		@input value (default=None): offending value
-		@input strict (bool, default=False): raise SRDiagnosticError for `warning` and `error`
-
-		@returns SRDiagnostic
-		@raises ValueError for an unknown severity
-	'''
-	if severity not in SR_DIAGNOSTIC_SEVERITIES:
-		raise ValueError('Invalid diagnostic severity: %s' % severity)
-	diagnostic = SRDiagnostic(severity, condition, path, value, message)
-	if diagnostics is not None:
-		diagnostics.append(diagnostic)
-	logger.log(SR_DIAGNOSTIC_LOG_LEVELS[severity], 'DICOM-SR %s', str(diagnostic))
-	if strict and severity in SR_DIAGNOSTIC_STRICT_SEVERITIES:
-		raise SRDiagnosticError(diagnostic)
-	return diagnostic
-
-
-def sr_diagnostics_with(diagnostics, severity=None, condition=None):
-	'''	Diagnostics of a list filtered by severity and/or condition.
-
-		@returns list of SRDiagnostic
-	'''
-	return [d for d in (diagnostics or [])
-		if (severity is None or d.severity == severity) and (condition is None or d.condition == condition)]
-
 
 # Coded Concept Orthanc API Headers
 DCMSR_CODE_VALUE = 'Value'
@@ -399,7 +118,6 @@ def dataset2srcode(dcm:DcmDataset, codedconcept_mapping=DCM_CODED_CONCEPT_MAPPIN
 
 		@returns highdicom.Code or highdicom.CodedConcept
 	'''
-	from ...imaging.helpers.headers import dcm_header_value
 
 	# Map values from Dataset to Code/CodedConcept
 	_kwargs = {}
@@ -841,7 +559,9 @@ def srencode_measurement(measurement:Measurement, name_default=SONADOR_LENGTH, s
 	'''	DICOM-SR encode the provided measurement: a TID 300 NUM item with its coordinates and per-item
 		properties (`sonador.apisettings.sr.measurements`), followed by the other NUM items of its group.
 		A measurement holding only a value and a unit writes a bare NUM item. Other write options of the
-		document are accepted and ignored.
+		document are accepted and ignored. A measurement whose type has a registered tool with an `encode`
+		hook (`sonador.apisettings.base.tracking.MeasurementTool`) is written by that hook, which is given
+		every write option.
 
 		@input measurement (Measurement)
 		@input name_default (Code, default=SCT Length): concept name when the measurement names none
@@ -864,6 +584,11 @@ def srencode_measurement(measurement:Measurement, name_default=SONADOR_LENGTH, s
 		return srencode_circle(measurement, sr_template=sr_template, layout=layout, diagnostics=diagnostics, strict=strict)
 	if isinstance(measurement, BidirectionalMeasurement):
 		return srencode_bidirectional(measurement, sr_template=sr_template, layout=layout, diagnostics=diagnostics, strict=strict)
+
+	# A measurement of a registered tool with a writer of its own
+	tool = measurement_tool_for_type(getattr(measurement, 'type', None))
+	if tool is not None and tool.encode is not None:
+		return tool.encode(measurement, sr_template=sr_template, layout=layout, diagnostics=diagnostics, strict=strict, **kwargs)
 	mname = measurement.name or name_default
 
 	if not mname or not isinstance(mname, (DcmCode, DcmCodedConcept)):
@@ -895,7 +620,9 @@ def srencode_measurement(measurement:Measurement, name_default=SONADOR_LENGTH, s
 def srencode_finding(finding:Finding, sr_template=DcmQualitativeEvaluation, layout=None, **kwargs):
 	'''	DICOM-SR encode the provided finding: a CODE content item (TID 1501 "Finding" for Series Tags)
 		with the per-finding children of the Sonador-SR 0.3 profile (image reference, extended meta,
-		display attributes, preserved extra items) in the nested layout.
+		display attributes, preserved extra items) in the nested layout. A finding whose type has a registered
+		tool with an `encode` hook (`sonador.apisettings.base.tracking.MeasurementTool`) is written by that
+		hook, which is given every write option.
 
 		@input finding (Finding)
 		@input sr_template (class, default=QualitativeEvaluation): template class instantiated
@@ -906,6 +633,11 @@ def srencode_finding(finding:Finding, sr_template=DcmQualitativeEvaluation, layo
 		@raises ValueError for a finding without a value
 	'''
 	from .seriestag import srencode_finding_children
+
+	# A finding of a registered tool with a writer of its own
+	tool = measurement_tool_for_type(getattr(finding, 'type', None))
+	if tool is not None and tool.encode is not None:
+		return tool.encode(finding, sr_template=sr_template, layout=layout, **kwargs)
 	if finding.finding is None:
 		raise ValueError('Finding %r has no coded value and cannot be written' % (finding,))
 	evaluation = sr_template(finding.name, finding.finding)

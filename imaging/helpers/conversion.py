@@ -227,10 +227,18 @@ DCM_COMPRESSION_SUPPORTED = set((RLELossless,))
 	
 
 def array2dcmimg(arr: np.ndarray, photometric_interpretation=DCM_PHOTOMETRIC_INTERPRETATION_MONOCHROME, 
-		dcm_attrs=None, dcm_compression=None, **kwargs):
+		dcm_attrs=None, dcm_compression=None, dcm_encoding_plugin=None, dcm_compression_supported=DCM_COMPRESSION_SUPPORTED, **kwargs):
 	'''	Convert the provided array to a DICOM instance
 
 		@input dcm_attrs (dict): DICOM attributes to be applied to the encoded data
+		@input dcm_compression (pydicom UID, default=None): transfer syntax the pixel data is compressed
+			with (one of `dcm_compression_supported`); None stores native pixel data
+		@input dcm_compression_supported (iterable of pydicom UID or None, default=`DCM_COMPRESSION_SUPPORTED`):
+			transfer syntaxes accepted for `dcm_compression`. None accepts any transfer syntax and leaves it to
+			pydicom, which raises when no encoder for it is installed or the encoder rejects the image.
+		@input dcm_encoding_plugin (str, default=None): pydicom encoding plugin used for the compression
+			(e.g. "pydicom", "gdcm", "pylibjpeg"); None lets pydicom select one. Naming a plugin avoids an
+			encoder that cannot handle the image, such as GDCM for 8 bit images of odd width.
 		@input dcm_file (file-like object, default=new BytesIO): file object to be used in the 
 			creation of the DICOM image.
 
@@ -292,12 +300,12 @@ def array2dcmimg(arr: np.ndarray, photometric_interpretation=DCM_PHOTOMETRIC_INT
 	if dcm_compression:
 
 		# Ensure that compression type is supported
-		if not dcm_compression in DCM_COMPRESSION_SUPPORTED:
+		if dcm_compression_supported is not None and not dcm_compression in dcm_compression_supported:
 			raise ValueError('Unsupported compression type: %s' % str(dcm_compression))
 
 		# Apply compression. Encapsulated transfer syntaxes are explicit VR little endian; realign
 		# the dataset encoding with the transfer syntax selected by the compressor.
-		ds.compress(dcm_compression, arr)
+		ds.compress(dcm_compression, arr, **({'encoding_plugin': dcm_encoding_plugin} if dcm_encoding_plugin else {}))
 		dcm_set_original_encoding(ds)
 
 	# Save uncompressed image. Native pixel data is encoded in the byte order of the transfer syntax.
