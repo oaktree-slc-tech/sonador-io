@@ -600,6 +600,151 @@ class OrthancServerBase(SonadorBaseObject):
 		from ..imaging.orthanc.jobs import OrthancJob
 		return self.get_imaging_resource(jid, OrthancJob, headers=headers, **kwargs)
 
+	# Deferred deletion (oak-tree/medical-imaging/sonador-client#53)
+
+	def deletion_answer(self, r, headers=None, verify=None):
+		'''	Read a delete's answer by its status code: 202 is a deferred delete, returned as the deletion
+			job (or, for a bulk request, the submission) the server accepted; any other success is
+			returned as the response, as before. A 200 means removal from the index, not evidence that
+			the stored objects are gone.
+
+			The returned job or submission always carries the accepted `ID` and `Path`. Its other fields
+			are read from the server when that succeeds; when it does not, `detail_error` holds the
+			error and the object can be refreshed later.
+		'''
+		if r.status_code != 202:
+			return r
+		from ..imaging.orthanc.jobs import DeletionJob, DeletionSubmission, DELETION_SUBMISSIONS_ENDPOINT
+		body = r.json()
+		accepted = {'ID': body.get('ID'), 'Path': body.get('Path') or r.headers.get('Location')}
+		cls = DeletionSubmission if (accepted['Path'] or '').startswith(DELETION_SUBMISSIONS_ENDPOINT) else DeletionJob
+		answer = cls(self.server, accepted, pacs=self)
+		# The delete is accepted whatever happens next. Reading its details is optional: a caller who
+		# may delete need not be allowed to read the administrative routes, and the read can fail. A
+		# failed read leaves the acknowledgement as it is, with `detail_error` set; nothing is resent.
+		try:
+			answer.refresh(headers=headers, verify=verify)
+		except (ClientOperationError, requests.RequestException, ValueError) as err:
+			answer.detail_error = err
+			logger.warning('Deferred delete %s accepted; its details could not be read: %s' % (accepted['ID'], err))
+		return answer
+
+	def fetch_deletion_jobs(self, states=None, limit=None, headers=None, verify=None, **kwargs):
+		'''	Deletion jobs, newest first
+
+			@input states (iterable): only jobs in these states
+		'''
+		from ..imaging.orthanc.jobs import DeletionJobCollection, DELETION_JOBS_ENDPOINT, _deletion_request
+		query = {}
+		if states:
+			query['state'] = ','.join(states)
+		if limit:
+			query['limit'] = int(limit)
+		endpoint = DELETION_JOBS_ENDPOINT + ('?' + urlencode(query) if query else '')
+		r = _deletion_request(self, 'GET', endpoint, 'Unable to list deletion jobs on imaging server %s.' % self.server_label,
+			headers=headers, verify=verify)
+		if not kwargs.get('pacs'):
+			kwargs['pacs'] = self
+		return self.server._init_dataclass(DeletionJobCollection, r, **kwargs)
+
+	def get_deletion_job(self, job_id, headers=None, verify=None):
+		from ..imaging.orthanc.jobs import DeletionJob, _deletion_request
+		r = _deletion_request(self, 'GET', posixpath.join(DeletionJob.fetch_endpoint, job_id),
+			'Unable to read deletion job %s on imaging server %s.' % (job_id, self.server_label), headers=headers, verify=verify)
+		return DeletionJob(self.server, r.json(), pacs=self)
+
+	def get_deletion_submission(self, submission_id, headers=None, verify=None):
+		from ..imaging.orthanc.jobs import DeletionSubmission, _deletion_request
+		r = _deletion_request(self, 'GET', posixpath.join(DeletionSubmission.fetch_endpoint, submission_id),
+			'Unable to read deletion submission %s on imaging server %s.' % (submission_id, self.server_label),
+			headers=headers, verify=verify)
+		return DeletionSubmission(self.server, r.json(), pacs=self)
+
+	def deletion_guard_status(self, headers=None, verify=None):
+		'''	The guard in the database: `Installed`, `Enabled`, `Version`, `IndexVerified`, `Quiescent`,
+			`ExecutingSteps`, `OpenHolds`
+		'''
+		from ..imaging.orthanc.jobs import DELETION_JOBS_ENDPOINT, _deletion_request
+		return _deletion_request(self, 'GET', DELETION_JOBS_ENDPOINT + '/guard',
+			'Unable to read the deletion guard of imaging server %s.' % self.server_label, headers=headers, verify=verify).json()
+
+	def disable_deletion_guard(self, headers=None, verify=None):
+		'''	Turn the guard in the database off. Refused while it is needed (`guard-in-use`): deletion
+			jobs enabled, a job open, a step executing or a hold open.
+		'''
+		from ..imaging.orthanc.jobs import DELETION_JOBS_ENDPOINT, _deletion_request
+		return _deletion_request(self, 'POST', DELETION_JOBS_ENDPOINT + '/guard/disable',
+			'Unable to disable the deletion guard of imaging server %s.' % self.server_label, headers=headers, verify=verify).json()
+
+	# Storage provider and reconciliation (the same for every storage plugin)
+
+	def storage_status(self, headers=None, verify=None):
+		'''	The storage provider: its storage identity, whether it is active, and whether the instances
+			agree on the store
+		'''
+		from ..imaging.orthanc.storage import StorageStatus, STORAGE_ENDPOINT, storage_request
+		return StorageStatus(storage_request(self, 'GET', STORAGE_ENDPOINT,
+			'Unable to read the storage provider of imaging server %s.' % self.server_label, headers=headers, verify=verify).json())
+
+	def reconcile_storage(self, minimum_age_seconds=None, headers=None, verify=None):
+		'''	Start a reconciliation report. It removes nothing. Refused while another run is unfinished
+			(`RunUnfinishedError.run_id`), when the provider is not active, or when the instances
+			disagree on the store.
+
+			@returns ReconcileRun
+		'''
+		from ..imaging.orthanc.storage import RECONCILE_ENDPOINT, storage_request
+		rdata = {'MinimumAgeSeconds': int(minimum_age_seconds)} if minimum_age_seconds is not None else {}
+		body = storage_request(self, 'POST', RECONCILE_ENDPOINT,
+			'Unable to start a reconciliation report on imaging server %s.' % self.server_label,
+			rdata=rdata, headers=headers, verify=verify).json()
+		return self.get_reconcile_run(body['ID'], headers=headers, verify=verify)
+
+	def get_reconcile_run(self, run_id, headers=None, verify=None):
+		from ..imaging.orthanc.storage import ReconcileRun, RECONCILE_ENDPOINT
+		return ReconcileRun(self, {'ID': run_id, 'Path': posixpath.join(RECONCILE_ENDPOINT, run_id)}).refresh(
+			headers=headers, verify=verify)
+
+	# Queued object removal: routes that exist only where the storage plugin is orthanc-s3. On another
+	# storage plugin each raises CapabilityAbsentError.
+
+	def s3_deferred_delete_status(self, headers=None, verify=None):
+		from ..imaging.orthanc.storage import S3_DEFERRED_ENDPOINT, storage_request
+		return storage_request(self, 'GET', S3_DEFERRED_ENDPOINT + '/status',
+			'Unable to read queued object removal on imaging server %s.' % self.server_label, headers=headers, verify=verify).json()
+
+	def s3_deferred_delete_key_status(self, keys, headers=None, verify=None):
+		'''	The state of each key: `absent`, `retrying`, `failed` or `unknown` (unknown is not absent)
+
+			@returns list of dict, one per key
+		'''
+		from ..imaging.orthanc.storage import S3_DEFERRED_ENDPOINT, KEYS_PER_REQUEST, storage_request
+		keys = list(keys)
+		if len(keys) > KEYS_PER_REQUEST:
+			raise ValueError('At most %d keys per request' % KEYS_PER_REQUEST)
+		return storage_request(self, 'POST', S3_DEFERRED_ENDPOINT + '/keys/status',
+			'Unable to read the state of keys on imaging server %s.' % self.server_label,
+			rdata={'Keys': keys}, headers=headers, verify=verify).json().get('Keys', [])
+
+	def s3_deferred_delete_retry_failed(self, keys=None, all=False, headers=None, verify=None):
+		'''	Retry failed keys: the named `keys`, or `all` of them (one or the other)
+		'''
+		from ..imaging.orthanc.storage import S3_DEFERRED_ENDPOINT, storage_request
+		if (keys is None) == (not all):
+			raise ValueError('Name the keys to retry, or ask for all of them, not both')
+		rdata = {'All': True} if all else {'Keys': list(keys)}
+		return storage_request(self, 'POST', S3_DEFERRED_ENDPOINT + '/failed/retry',
+			'Unable to retry failed keys on imaging server %s.' % self.server_label, rdata=rdata, headers=headers, verify=verify).json()
+
+	def s3_deferred_delete_bootstrap_pacing(self, replace=False, headers=None, verify=None):
+		'''	Bootstrap the pacing token of queued object removal. `replace` states that a lost token is
+			replaced; without it a second bootstrap is refused (`already-bootstrapped`).
+		'''
+		from ..imaging.orthanc.storage import S3_DEFERRED_ENDPOINT, storage_request
+		return storage_request(self, 'POST', S3_DEFERRED_ENDPOINT + '/pacing/bootstrap',
+			'Unable to bootstrap the pacing token on imaging server %s.' % self.server_label,
+			rdata={'Replace': True} if replace else {}, headers=headers, verify=verify).json()
+
 	def update(self, odata, *args, **kwargs):
 		'''	Update the server instance with the provided parameters.
 
