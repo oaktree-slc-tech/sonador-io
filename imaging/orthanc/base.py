@@ -6,7 +6,7 @@ from io import BytesIO
 
 from abc import ABCMeta, abstractmethod
 
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from collections import namedtuple
 from collections.abc import Iterable
@@ -58,6 +58,15 @@ from ...servers.auth import SonadorUser, SonadorGroup
 from ...errors import only_duplicate_resource_error
 
 logger = logging.getLogger(__name__)
+
+
+def prefer_async(headers, asynchronous):
+	'''	The request headers, with `Prefer: respond-async` when a deferred delete is asked for (RFC 7240)
+	'''
+	headers = dict(headers or {})
+	if asynchronous:
+		headers['Prefer'] = 'respond-async'
+	return headers
 
 
 FILEARCHIVE_TYPE_ZIPARCHIVE = 'zip'
@@ -374,17 +383,29 @@ class ImagingResourceCoreMixin(KafkaMixin, metaclass=ABCMeta):
 		logger.debug('Response from PACS imaging server:\n%s' % r.content)
 		return r
 
-	def delete(self, verify=None, headers=None, **kwargs):
+	def delete(self, verify=None, headers=None, asynchronous=False, **kwargs):
 		'''	Remove the imaging resource from Orthanc
+
+			@input asynchronous (bool, default=False): ask for a deferred delete (`Prefer: respond-async`).
+				The answer decides what is returned, not what was asked: 202 returns the deletion job
+				the server accepted; 200 returns the response, as without the argument. A server
+				without deferred deletion ignores the preference and removes the resource.
+
+			A 200 means the resource was removed from the index. It is not evidence that its stored
+			objects are gone. A refusal of a deferred delete raises its own error
+			(`AdmissionLimitError` and `DeferredDeleteNotActiveError` with `retry_after`, `OpenJobError`);
+			the delete is not sent again synchronously.
+
+			@returns requests.Response, or DeletionJob for a deferred delete
 		'''
-		return self.pacs._request_delete(
+		from ...errors import refusal_error
+		r = self.pacs._request_delete(
 			self.pacs.orthanc_apiurl(self.resource_url),
-			lambda r: request_client_error(
+			lambda r: refusal_error(
 				'Unable to delete resource %s from imaging server %s, a server error occurred' % (self.url, self.pacs.server_label),
 				r),
-			headers=self.pacs.orthanc_request_headers(headers=headers), verify=verify, **kwargs)
-
-		return r
+			headers=self.pacs.orthanc_request_headers(headers=prefer_async(headers, asynchronous)), verify=verify, **kwargs)
+		return self.pacs.deletion_answer(r, headers=headers, verify=verify)
 
 
 class ImagingResourceParentMixin(object, metaclass=ABCMeta):
@@ -593,6 +614,27 @@ class ImagingResourceMixin(SonadorResourceCacheMixin, ImagingResourceCoreMixin):
 			above.
 		'''
 		return posixpath.join(self.dicomweb_resource_url, DICOMWEB_ENDPOINT_MANAGE)
+
+	def dicomweb_delete(self, asynchronous=False, verify=None, headers=None):
+		'''	Remove the resource through its DICOMweb management route (studies and series). The route
+			answers 307 to the resource's Orthanc API URL; the redirect is followed here with the same
+			method and headers, `Prefer` included, and only to the origin of the first request.
+
+			@returns as `delete()`
+		'''
+		from ...errors import refusal_error
+		hdrs = self.pacs.orthanc_request_headers(headers=prefer_async(headers, asynchronous))
+		url = self.pacs.orthanc_apiurl(self.dicomweb_manage_url)
+		error = lambda r: refusal_error('Unable to delete resource %s through %s on imaging server %s.' % (
+			self.url, self.dicomweb_manage_url, self.pacs.server_label), r)
+		r = self.pacs._request_delete(url, error, headers=hdrs, verify=verify, allow_redirects=False)
+		if r.status_code in (307, 308):
+			location = urljoin(url, r.headers.get('Location') or '')
+			if urlsplit(location)[:2] != urlsplit(url)[:2]:
+				raise ClientOperationError('The management route of %s redirected to another origin (%s); the delete was not '
+					'sent there.' % (self.url, urlsplit(location).netloc), http_code=r.status_code, response=r)
+			r = self.pacs._request_delete(location, error, headers=hdrs, verify=verify, allow_redirects=False)
+		return self.pacs.deletion_answer(r, headers=headers, verify=verify)
 
 	@property
 	def type(self):

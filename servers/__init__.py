@@ -1107,24 +1107,40 @@ class SonadorImagingServer(OrthancServerAuthDataCollectionMixin, OrthancServerBa
 			# Returns the model object of the new resources created (based on the level executed)
 			return r
 
-	def bulk_delete(self, resources: list, headers: dict=None, verify: bool=False, **kwargs) ->dict:
+	def bulk_delete(self, resources: list, headers: dict=None, verify: bool=False, asynchronous: bool=False,
+			priority: int=None, **kwargs):
 		''' Delete all of the provided DICOM patients, studies, series, and instances whose identifiers.
 
 			@input resources (list): List of the Orthanc identifiers of the patients, studies, series, 
 				instances of interest.
+			@input asynchronous (bool, default=False): ask for a deferred delete (`"Asynchronous": true`,
+				oak-tree/medical-imaging/sonador-client#53). A server with deferred deletion answers 202
+				and this returns the submission, one deletion job per resource; a server without it
+				removes the resources and this returns its response. A request naming an unknown or
+				unauthorized identifier is refused as a whole (`ResourcesRefusedError.resources`), and a
+				refused deferred request is not sent again as a synchronous one.
+			@input priority (int, default=None): the deletion jobs' priority (deferred only)
 
-			@returns requests.Response
+			@returns requests.Response, or DeletionSubmission for a deferred delete
 		'''
+		from ..errors import refusal_error
 		if not resources:
 			raise ValueError('You must set resources to be deleted')
 		
 		bulk_delete_dict = {'Resources': resources,}
+		if asynchronous:
+			bulk_delete_dict['Asynchronous'] = True
+			if priority is not None:
+				bulk_delete_dict['Priority'] = priority
 
 		# Execute operation
-		r = self._bulk_content_request(posixpath.join(self.tools_endpoint, 'bulk-delete'),
-			bulk_delete_dict, headers=headers, verify=verify)
-		
-		return r
+		r = self._request_post(
+			self.orthanc_apiurl(posixpath.join(self.tools_endpoint, 'bulk-delete')),
+			lambda r: refusal_error(
+				'Unable to retrieve/modify DICOM resource on server %s. Status code: %s.' % (self.server_label, r.status_code), r),
+			json=bulk_delete_dict, headers=self.orthanc_request_headers(headers=headers), verify=verify)
+		logger.debug('Response from PACS imaging server:\n%s' % r.content)
+		return self.deletion_answer(r, headers=headers, verify=verify)
 
 	def create_archive(self, resources: list, asynchronous: bool=True, priority: int=0, transcode: str=None, headers: dict=None, 
 			verify=None, create_archive_dict: dict=None, **kwargs) -> dict:

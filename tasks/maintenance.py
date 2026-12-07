@@ -119,3 +119,50 @@ def imageserver_index_seriesdata(imageserver, hcache, rapid_lookup=False):
 
             else:
                 logger.warning('Unable to retrieve series for dcm-uid="%s"' % hmeta.uid)
+
+
+# Storage reconciliation (oak-tree/medical-imaging/sonador-client#53). The same for every storage plugin.
+
+def imageserver_reconcile_storage(imageserver, minimum_age_seconds=None, follow=True, timeout=None, interval=5):
+    ''' Start a reconciliation report: the store is listed and each object sorted into candidates,
+        protected and foreign. Nothing is removed.
+
+        @input imageserver (sonador.servers.SonadorImagingServer): imaging server
+        @input minimum_age_seconds (int, default=None): the report's minimum age; the server's
+            configured age when None, and never less
+        @input follow (bool, default=True): wait for the report to be complete
+
+        @returns sonador.imaging.orthanc.storage.ReconcileRun
+        @raises ReconcileRunStopped when the run stops while listing
+    '''
+    run = imageserver.reconcile_storage(minimum_age_seconds=minimum_age_seconds)
+    return run.follow(timeout=timeout, interval=interval) if follow else run
+
+
+def imageserver_reconcile_remove(imageserver, run_id, single_database=False, minimum_age_seconds=None,
+        follow=True, timeout=None, interval=5):
+    ''' Remove the candidates of a complete report. The server acts on the report's stored candidates
+        only, and checks each one again just before it is removed.
+
+        @input single_database (bool): the statement that the bucket serves one Orthanc database;
+            required
+        @input follow (bool, default=True): wait for the removal to end
+
+        @returns the run, when the removal is a success (or when not followed)
+        @raises ReconcileFinishedWithFailures when candidates failed (not success)
+        @raises ReconcileRunStopped when the run stopped (never a finished removal)
+        @raises RemovalRequestedError when removal was already asked for with another minimum age
+    '''
+    run = imageserver.get_reconcile_run(run_id)
+    run.remove(single_database=single_database, minimum_age_seconds=minimum_age_seconds)
+    return run.follow(timeout=timeout, interval=interval) if follow else run
+
+
+def imageserver_reconcile_resume(imageserver, run_id, follow=True, timeout=None, interval=5):
+    ''' Resume a stopped run. A run interrupted by a restart continues without this.
+
+        @raises StorageMismatchError while the instances do not agree on the run's store
+        @raises RunUnfinishedError while another run is unfinished
+    '''
+    run = imageserver.get_reconcile_run(run_id).resume()
+    return run.follow(timeout=timeout, interval=interval) if follow else run
