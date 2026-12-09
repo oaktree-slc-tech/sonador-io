@@ -200,7 +200,7 @@ class ImagingResourceCoreMixin(KafkaMixin, metaclass=ABCMeta):
 		return server_controloperation_json_response(
 			self.pacs._request_get(
 				self.pacs.orthanc_apiurl(
-					posixpath.join(self.resource_url, 'attachments', attachment_uid, 'info'), query_params={ 'expand': True }),
+					posixpath.join(self.resource_url, 'attachments', attachment_uid, 'info'), query_params={ 'expand': 'true' }),
 				lambda r: request_client_error(
 					'Unable to retrieve attachment %s for %s on server %s. Status code: %s.' % (
 						attachment_uid, self.pk, self.pacs.server_label, r.status_code
@@ -2919,7 +2919,7 @@ class DcmInstanceCoreResource(ImagingResourceCoreMixin, ImagingResourceParentMix
 		'''	Retrieve tags for the DICOM instance
 		'''
 		r = self.pacs._request_get(
-			self.pacs.orthanc_apiurl(posixpath.join(self.resource_url, 'simplified-tags'), query_params={ 'expand': True, }),
+			self.pacs.orthanc_apiurl(posixpath.join(self.resource_url, 'simplified-tags'), query_params={ 'expand': 'true', }),
 			lambda r: request_client_error(
 				'Unable to retrieve tags for DCM instance %s on server %s. Status code: %s.' % (
 					self.pk, self.pacs.server_label, r.status_code), 
@@ -2941,7 +2941,7 @@ class DcmInstanceCoreResource(ImagingResourceCoreMixin, ImagingResourceParentMix
 		'''	Retrieve DICOM tags representation for the instance
 		'''
 		r = self.pacs._request_get(
-			self.pacs.orthanc_apiurl(posixpath.join(self.resource_url, 'tags'), query_params={ 'expand': True, }),
+			self.pacs.orthanc_apiurl(posixpath.join(self.resource_url, 'tags'), query_params={ 'expand': 'true', }),
 			lambda r: request_client_error(
 				'Unable to retrieve full DCM tags for DCM instance %s on server %s. Status code: %s.' % (
 					self.pk, self.pacs.server_label, r.status_code

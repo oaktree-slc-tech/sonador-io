@@ -582,7 +582,7 @@ class OrthancServerBase(SonadorBaseObject):
 		
 		# Retrieve jobs
 		r = self._request_get(
-			self.orthanc_apiurl(OrthancJobCollection.model.fetch_endpoint, query_params={ 'expand': expand }),
+			self.orthanc_apiurl(OrthancJobCollection.model.fetch_endpoint, query_params={ 'expand': 'true' } if expand else ''),
 			error_msg=lambda r: request_client_error(
 				'Unable to retrieve jobs from PACS %s (url="%s". Status code: %s.' % (
 					self.server_label, r.request.url, r.status_code
