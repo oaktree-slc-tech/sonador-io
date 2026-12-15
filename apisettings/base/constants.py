@@ -700,6 +700,13 @@ DCMHEADER_ENCAPSULATED_DOCUMENT_TITLE = 'DocumentTitle'
 DCMCODE_SOURCE_INSTANCE_SEQUENCE = ('0042', '0013')
 DCMHEADER_SOURCE_INSTANCE_SEQUENCE = 'SourceInstanceSequence'
 
+# Forms of a Source Instance Sequence item. The standard defines the instance form (Referenced SOP
+# Class UID and Referenced SOP Instance UID of one source instance). The series form is a Sonador
+# convention (Sonador-SR 0.3): the item names a whole source series by its Series Instance UID.
+DCM_SOURCE_FORM_SERIES = 'series'
+DCM_SOURCE_FORM_INSTANCE = 'instance'
+DCM_SOURCE_FORMS = (DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE)
+
 # Manufacturing 3D Model module (PS3.3 C.35.1): units of distance of the coordinate system of the
 # encapsulated model file (Type 1, a single item of CID 7063 "Model Scale Unit"), and the model
 # provenance flags
@@ -883,6 +890,11 @@ DCMHEADER_SR_EVIDENCE_SEQUENCES = (
 )
 DCMHEADER_SR_REF_SERIES_SEQ = 'ReferencedSeriesSequence'
 DCMHEADER_SR_REF_INSTANCE_SEQ = 'ReferencedInstanceSequence'
+
+# Common Instance Reference module (PS3.3 C.12.2): references to instances of other studies than the
+# one the object belongs to, grouped by study
+DCMCODE_OTHER_STUDIES_REF_SEQ = ('0008', '1200')
+DCMHEADER_OTHER_STUDIES_REF_SEQ = 'StudiesContainingOtherReferencedInstancesSequence'
 DCMHEADER_SR_REF_IMAGES_SEQ = 'ReferencedImageSequence'
 DCMHEADER_SR_REF_SOP_SEQ = 'ReferencedSOPSequence'
 DCMHEADER_SR_DERIVATION_IMAGE_SEQ = 'DerivationImageSequence'

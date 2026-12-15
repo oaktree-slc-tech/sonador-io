@@ -1,6 +1,6 @@
-'''	Offline tests of the Referenced Series Sequence writers (`sonador.imaging.helpers.dcmref`) and of
+'''	Offline tests of the Referenced Series Sequence writers (`sonador.imaging.helpers.dcmref`), of
 	the legacy helpers that delegate to them (`sonador.helpers.dcm_encode_series_ref`,
-	`dcm_encode_instance_ref`).
+	`dcm_encode_instance_ref`), and of the Source Instance Sequence writers and reader.
 
 	Run from the directory containing the `sonador` package:
 		python -m unittest sonador.ftests.test_dicom.dicom_references
@@ -16,11 +16,13 @@ from pydicom.uid import ExplicitVRLittleEndian
 
 from ...apisettings import DicomMetaKey, IMAGING_SERVER_RESOURCE_SERIES, IMAGING_SERVER_RESOURCE_STUDY, \
 	DCMHEADER_SERIES_INSTANCE_UID, DCMHEADER_STUDY_INSTANCE_UID, DCMHEADER_SR_REF_SERIES_SEQ, DCMHEADER_SR_REF_INSTANCE_SEQ, \
-	DCMHEADER_SOP_CLASS_UID, DCMHEADER_SOP_INSTANCE_UID
+	DCMHEADER_SOP_CLASS_UID, DCMHEADER_SOP_INSTANCE_UID, DCMHEADER_SOURCE_INSTANCE_SEQUENCE, DCMHEADER_SR_SOP_CLASS_UID, \
+	DCMHEADER_SR_REF_INSTANCE_UID, DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE, DCMHEADER_OTHER_STUDIES_REF_SEQ
 from ...helpers import dcm_encode_series_ref, dcm_encode_instance_ref
-from ...imaging.helpers.headers import dcm_referenced_series_uids
+from ...imaging.helpers.headers import dcm_referenced_series_uids, dcm_source_references, DcmSourceReference
 from ...imaging.helpers.dcmref import dcm_reference_series_uid, dcm_reference_instances, dcm_encode_instance_reference, \
-	dcm_encode_series_reference, dcm_reference_series_list, dcm_encode_reference_series_seq, DCM_REFERENCE_INSTANCES_DEFAULT
+	dcm_encode_series_reference, dcm_reference_series_list, dcm_encode_reference_series_seq, DCM_REFERENCE_INSTANCES_DEFAULT, \
+	dcm_reference_study_uid, dcm_encode_source_reference, dcm_encode_source_instance_seq, dcm_encode_common_instance_reference
 
 
 SOP_CT = '1.2.840.10008.5.1.4.1.1.2'
@@ -277,3 +279,179 @@ class ReferenceListTestCase(unittest.TestCase):
 	def test_sequence_refuses_an_invalid_reference(self):
 		with self.assertRaises(ValueError):
 			dcm_encode_reference_series_seq([UID_A, ''], reference_instances=False)
+
+
+class SourceInstanceTestCase(unittest.TestCase):
+	'''	Source Instance Sequence: the series form (a Sonador convention), the instance form of the
+		standard, and the reader of both
+	'''
+	def setUp(self):
+		self.hip = fake_series(UID_A, [fake_instance('1.9.1'), fake_instance('1.9.2')], attr='slices_collection')
+		self.knee = fake_series(UID_B, [fake_instance('1.9.3')])
+
+	def roundtrip(self, sequence):
+		'''	Serialize a dataset carrying the sequence and read it back
+		'''
+		ds = dcm_roundtrip([])
+		setattr(ds, DCMHEADER_SOURCE_INSTANCE_SEQUENCE, sequence)
+		buffer = BytesIO()
+		dcmwrite(buffer, ds, enforce_file_format=True)
+		buffer.seek(0)
+		return dcmread(buffer)
+
+	def test_series_form_names_the_series_only(self):
+		item = dcm_encode_source_reference(self.hip)
+		self.assertEqual(getattr(item, DCMHEADER_SERIES_INSTANCE_UID), UID_A)
+		self.assertEqual(len(item), 1)
+
+		# The study is written only when given: the series is then in another study than the derived object
+		item = dcm_encode_source_reference(UID_A, study_uid=' 1.5.5 ')
+		self.assertEqual((getattr(item, DCMHEADER_SERIES_INSTANCE_UID), getattr(item, DCMHEADER_STUDY_INSTANCE_UID)),
+			(UID_A, '1.5.5'))
+
+	def test_instance_form_names_one_instance(self):
+		item = dcm_encode_source_reference(self.hip, form=DCM_SOURCE_FORM_INSTANCE)
+		self.assertEqual((getattr(item, DCMHEADER_SR_SOP_CLASS_UID), getattr(item, DCMHEADER_SR_REF_INSTANCE_UID)),
+			(SOP_CT, '1.9.1'))
+		self.assertNotIn(DCMHEADER_SERIES_INSTANCE_UID, item)
+
+		item = dcm_encode_source_reference(self.hip, form=DCM_SOURCE_FORM_INSTANCE, instance=fake_instance('1.9.2'))
+		self.assertEqual(getattr(item, DCMHEADER_SR_REF_INSTANCE_UID), '1.9.2')
+
+	def test_invalid_source_references(self):
+		# The instance form needs an instance to name: a UID has none, and neither has an empty series
+		with self.assertRaises(ValueError):
+			dcm_encode_source_reference(UID_A, form=DCM_SOURCE_FORM_INSTANCE)
+		with self.assertRaises(ValueError):
+			dcm_encode_source_reference(fake_series(UID_C), form=DCM_SOURCE_FORM_INSTANCE)
+		with self.assertRaises(ValueError):
+			dcm_encode_source_reference(self.hip, form='slice')
+
+	def test_sequence_one_item_per_source(self):
+		ds = self.roundtrip(dcm_encode_source_instance_seq([self.hip, self.knee, self.hip]))
+		self.assertEqual(dcm_source_references(ds), [
+			DcmSourceReference(DCM_SOURCE_FORM_SERIES, UID_A, None, None, None),
+			DcmSourceReference(DCM_SOURCE_FORM_SERIES, UID_B, None, None, None)])
+
+		ds = self.roundtrip(dcm_encode_source_instance_seq([self.hip, self.knee], form=DCM_SOURCE_FORM_INSTANCE))
+		self.assertEqual(dcm_source_references(ds), [
+			DcmSourceReference(DCM_SOURCE_FORM_INSTANCE, None, None, SOP_CT, '1.9.1'),
+			DcmSourceReference(DCM_SOURCE_FORM_INSTANCE, None, None, SOP_CT, '1.9.3')])
+
+	def test_study_is_written_for_a_series_of_another_study(self):
+		same = SimpleNamespace(series_uid=UID_A, parent=SimpleNamespace(study_uid='1.5.1'))
+		other = SimpleNamespace(series_uid=UID_B, study_uid='1.5.2')
+		self.assertEqual((dcm_reference_study_uid(same), dcm_reference_study_uid(other), dcm_reference_study_uid(UID_C)),
+			('1.5.1', '1.5.2', None))
+
+		ds = self.roundtrip(dcm_encode_source_instance_seq([same, other, UID_C], study_uid='1.5.1'))
+		self.assertEqual([(r.series_uid, r.study_uid) for r in dcm_source_references(ds)],
+			[(UID_A, None), (UID_B, '1.5.2'), (UID_C, None)])
+
+		# Without the study of the derived object no study is written
+		ds = self.roundtrip(dcm_encode_source_instance_seq([same, other]))
+		self.assertEqual([r.study_uid for r in dcm_source_references(ds)], [None, None])
+
+	def test_reader(self):
+		self.assertEqual(dcm_source_references(Dataset()), [])
+
+		# An item that names an instance and a series is an instance item; an empty item has no form
+		both, neither = Dataset(), Dataset()
+		setattr(both, DCMHEADER_SERIES_INSTANCE_UID, UID_A)
+		setattr(both, DCMHEADER_SR_SOP_CLASS_UID, SOP_CT)
+		setattr(both, DCMHEADER_SR_REF_INSTANCE_UID, '1.9.1')
+		self.assertEqual(dcm_source_references({DCMHEADER_SOURCE_INSTANCE_SEQUENCE: [both, neither]}), [
+			DcmSourceReference(DCM_SOURCE_FORM_INSTANCE, UID_A, None, SOP_CT, '1.9.1'),
+			DcmSourceReference(None, None, None, None, None)])
+
+	def test_reused_item_names_the_new_source_only(self):
+		'''	An item written again drops the identifiers of the source it named before, in both
+			directions of a change of form, and keeps the elements which are not identifiers
+		'''
+		item = dcm_encode_source_reference(self.hip, form=DCM_SOURCE_FORM_INSTANCE)
+		item.PurposeOfReferenceCodeSequence = Sequence([])
+		self.assertIs(dcm_encode_source_reference(self.knee, form=DCM_SOURCE_FORM_SERIES, dcm_mdata=item), item)
+		self.assertEqual(dcm_source_references(self.roundtrip(Sequence([item]))),
+			[DcmSourceReference(DCM_SOURCE_FORM_SERIES, UID_B, None, None, None)])
+		self.assertIn('PurposeOfReferenceCodeSequence', item)
+
+		# Series to instance: the series and the study of the earlier source are removed
+		item = dcm_encode_source_reference(self.knee, study_uid='1.5.2')
+		dcm_encode_source_reference(self.hip, form=DCM_SOURCE_FORM_INSTANCE, dcm_mdata=item)
+		self.assertEqual(dcm_source_references(self.roundtrip(Sequence([item]))),
+			[DcmSourceReference(DCM_SOURCE_FORM_INSTANCE, None, None, SOP_CT, '1.9.1')])
+
+		# A series of another study rewritten as a series of the object's study loses the study
+		item = dcm_encode_source_reference(self.knee, study_uid='1.5.2')
+		dcm_encode_source_reference(self.hip, dcm_mdata=item)
+		self.assertEqual(dcm_source_references(self.roundtrip(Sequence([item]))),
+			[DcmSourceReference(DCM_SOURCE_FORM_SERIES, UID_A, None, None, None)])
+
+		# An invalid request leaves the item as it was
+		with self.assertRaises(ValueError):
+			dcm_encode_source_reference(fake_series(UID_C), form=DCM_SOURCE_FORM_INSTANCE, dcm_mdata=item)
+		self.assertEqual(getattr(item, DCMHEADER_SERIES_INSTANCE_UID), UID_A)
+
+	def test_failed_rewrite_leaves_the_item_unchanged(self):
+		'''	When pydicom validates strictly, an identifier it refuses raises before the item is
+			touched: the item equals a copy made before the call, in both forms
+		'''
+		import copy
+		from pydicom import config as pydicom_config
+
+		originals = (dcm_encode_source_reference(self.hip, form=DCM_SOURCE_FORM_INSTANCE),
+			dcm_encode_source_reference(self.knee, study_uid='1.5.2'))
+		for original in originals:
+			original.PurposeOfReferenceCodeSequence = Sequence([])
+			for kwargs in (dict(reference=self.knee, study_uid='bad'), dict(reference='bad'), dict(reference=''),
+					dict(reference=fake_series(UID_C), form=DCM_SOURCE_FORM_INSTANCE),
+					dict(reference=self.knee, form=DCM_SOURCE_FORM_INSTANCE, instance=fake_instance('bad')),
+					dict(reference=self.knee, form='slice')):
+				item, before = copy.deepcopy(original), copy.deepcopy(original)
+				with pydicom_config.strict_reading():
+					previous, pydicom_config.settings.writing_validation_mode = pydicom_config.settings.writing_validation_mode, pydicom_config.RAISE
+					try:
+						with self.assertRaises(ValueError):
+							dcm_encode_source_reference(dcm_mdata=item, **kwargs)
+					finally:
+						pydicom_config.settings.writing_validation_mode = previous
+				self.assertEqual(item, before)
+
+
+class CommonInstanceReferenceTestCase(unittest.TestCase):
+	'''	`dcm_encode_common_instance_reference`: references grouped by study (PS3.3 C.12.2)
+	'''
+	def setUp(self):
+		self.local = SimpleNamespace(series_uid=UID_A, study_uid='1.5.1', instances_collection=[fake_instance('1.9.1'), fake_instance('1.9.2')])
+		self.other = SimpleNamespace(series_uid=UID_B, parent=SimpleNamespace(study_uid='1.5.2'), slices_collection=[fake_instance('1.9.3')])
+		self.other2 = SimpleNamespace(series_uid=UID_C, study_uid='1.5.2', instances_collection=[fake_instance('1.9.4')])
+
+	def test_series_of_the_study_stay_at_the_top_level(self):
+		local, other = dcm_encode_common_instance_reference([self.local, self.local], study_uid='1.5.1')
+		self.assertIsNone(other)
+		self.assertEqual([(getattr(i, DCMHEADER_SERIES_INSTANCE_UID), len(getattr(i, DCMHEADER_SR_REF_INSTANCE_SEQ))) for i in local], [(UID_A, 2)])
+
+	def test_series_of_other_studies_are_grouped_by_study(self):
+		local, other = dcm_encode_common_instance_reference([self.other, self.local, self.other2], study_uid='1.5.1')
+		self.assertEqual([getattr(i, DCMHEADER_SERIES_INSTANCE_UID) for i in local], [UID_A])
+		self.assertEqual(len(other), 1)
+		self.assertEqual(getattr(other[0], DCMHEADER_STUDY_INSTANCE_UID), '1.5.2')
+		self.assertEqual([(getattr(i, DCMHEADER_SERIES_INSTANCE_UID), [getattr(r, DCMHEADER_SR_REF_INSTANCE_UID) for r in getattr(i, DCMHEADER_SR_REF_INSTANCE_SEQ)])
+			for i in getattr(other[0], DCMHEADER_SR_REF_SERIES_SEQ)], [(UID_B, ['1.9.3']), (UID_C, ['1.9.4'])])
+
+		# Seen from the other study the grouping is reversed, and nothing may remain at the top level
+		local, other = dcm_encode_common_instance_reference([self.local], study_uid='1.5.2')
+		self.assertEqual((len(local), getattr(other[0], DCMHEADER_STUDY_INSTANCE_UID)), (0, '1.5.1'))
+
+	def test_without_a_study_every_series_is_local(self):
+		local, other = dcm_encode_common_instance_reference([self.local, self.other])
+		self.assertEqual((len(local), other), (2, None))
+
+	def test_series_without_instances_is_refused(self):
+		empty = fake_series(UID_C)
+		with self.assertRaises(ValueError):
+			dcm_encode_common_instance_reference([self.local, empty], study_uid='1.5.1')
+		local, _ = dcm_encode_common_instance_reference([empty], allow_empty=True)
+		self.assertEqual(len(getattr(local[0], DCMHEADER_SR_REF_INSTANCE_SEQ)), 0)
+		with self.assertRaises(ValueError):
+			dcm_encode_common_instance_reference([UID_A])

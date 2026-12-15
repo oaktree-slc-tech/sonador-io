@@ -77,6 +77,55 @@ M3D_FRAME_SOURCE_DEFAULT = 'default'
 M3D_DERIVED_MODALITIES = set((DCM_MODALITY_SEG, DCM_MODALITY_SR, DCM_MODALITY_M3D, DCM_MODALITY_DOC,
 	DCM_MODALITY_PR, DCM_MODALITY_KO, DCM_MODALITY_RTSTRUCT))
 
+# Derived series a model's lineage is followed through to the imaging they reference
+M3D_INTERMEDIATE_MODALITIES = (DCM_MODALITY_SEG, DCM_MODALITY_M3D)
+
+# Strength of the evidence that a model was derived from a series: a Source Instance Sequence item
+# (derivation), a Referenced Series Sequence item of a producer whose recognised contract says its
+# references name the source imaging (contract), any other reference (candidate). Strongest first.
+M3D_EVIDENCE_DERIVATION = 'derivation'
+M3D_EVIDENCE_CONTRACT = 'contract'
+M3D_EVIDENCE_CANDIDATE = 'candidate'
+M3D_EVIDENCE_STRENGTHS = (M3D_EVIDENCE_DERIVATION, M3D_EVIDENCE_CONTRACT, M3D_EVIDENCE_CANDIDATE)
+
+# Path by which a source of a model was found
+M3D_EVIDENCE_PATH_SOURCE_INSTANCE = 'source-instance'
+M3D_EVIDENCE_PATH_SOURCE_SERIES = 'source-series'
+M3D_EVIDENCE_PATH_COMMON_INSTANCE = 'common-instance'
+M3D_EVIDENCE_PATH_REFERENCED_SERIES = 'referenced-series'
+M3D_EVIDENCE_PATH_OTHER_STUDY = 'other-study'
+M3D_EVIDENCE_PATH_SEG_ANCESTRY = 'seg-ancestry'
+M3D_EVIDENCE_PATH_MODEL_ANCESTRY = 'model-ancestry'
+
+# Alignment of a landmark set with a model. Declared and direct are established by the headers;
+# candidate, frame-only and assumed are inferred; conflicting and unplaceable are never offered.
+M3D_ALIGNMENT_DECLARED = 'declared'
+M3D_ALIGNMENT_DIRECT = 'direct'
+M3D_ALIGNMENT_CANDIDATE = 'candidate'
+M3D_ALIGNMENT_FRAME_ONLY = 'frame-only'
+M3D_ALIGNMENT_ASSUMED = 'assumed'
+M3D_ALIGNMENT_CONFLICTING = 'conflicting'
+M3D_ALIGNMENT_UNPLACEABLE = 'unplaceable'
+
+# Alignments under which a set is offered, strongest first
+M3D_ALIGNMENTS_OFFERED = (M3D_ALIGNMENT_DECLARED, M3D_ALIGNMENT_DIRECT, M3D_ALIGNMENT_CANDIDATE,
+	M3D_ALIGNMENT_FRAME_ONLY, M3D_ALIGNMENT_ASSUMED)
+
+# Units a model's Measurement Units Code Sequence may declare when landmark sets are classified
+# (UCUM), with the millimetres in one unit: the units the Sonador Viewer reads
+M3D_LANDMARK_UNIT_MM = OrderedDict((
+	(M3D_UNIT_MM, 1.0),
+	(M3D_UNIT_UM, 0.001),
+	(M3D_UNIT_CM, 10.0),
+	(M3D_UNIT_M, 1000.0),
+	('[in_i]', 25.4),
+))
+
+# Problems of a model's unit declaration
+M3D_UNITS_MISSING = 'missing'
+M3D_UNITS_INVALID = 'invalid'
+M3D_UNITS_CONFLICTING = 'conflicting'
+
 
 # Total Segmentator Labels
 TOTALSEGMENTATOR_SPLEEN = 'spleen'

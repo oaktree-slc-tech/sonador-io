@@ -31,6 +31,10 @@ from ...imaging.orthanc.seg import DcmSegmentationInstance
 from ...imaging.orthanc.base import DcmInstance
 from ...imaging.orthanc.m3d import DcmM3DInstance
 from ...tasks.media import dcm_encode_stl
+from ...tasks.m3d import dcm_encode_m3d_models
+from ...apisettings import DCMHEADER_SOURCE_INSTANCE_SEQUENCE, DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE, \
+	DCMHEADER_OTHER_STUDIES_REF_SEQ, DCMHEADER_SR_REF_SERIES_SEQ
+from ...imaging.helpers.headers import dcm_source_references
 
 
 FOR_MODEL, FOR_CT, SX_CT, SX_SEG = '1.2.826.0.1.3680043.8.498.1', '1.2.826.0.1.3680043.8.498.2', '1.2.3.ct', '1.2.3.seg'
@@ -387,6 +391,288 @@ class STLEncoderUnitsTest(unittest.TestCase):
 		'''
 		self.assertIn(DCMHEADER_FRAME_OF_REFERENCE_UID, M3D_DCM_SERIES_TAGS)
 		self.assertIn(DCMHEADER_POSITION_REFERENCE_INDICATOR, M3D_DCM_SERIES_TAGS)
+
+
+class M3DEncoderSourcesTest(unittest.TestCase):
+	'''	`dcm_encode_m3d_models`: the source series of a model (Referenced Series Sequence) and the
+		evidence of its lineage (Source Instance Sequence)
+	'''
+	SOP_CT = '1.2.840.10008.5.1.4.1.1.2'
+	STUDY = '1.2.3.study'
+
+	def series(self, series_uid, sop_instance_uids, study_uid=None):
+		'''	Imaging series as the encoder reads it: the slices with their tags, the parent study
+		'''
+		slices = [SimpleNamespace(sop_class_uid=self.SOP_CT, sop_instance_uid=uid,
+				tags={'PatientID': 'p1', 'StudyInstanceUID': study_uid or self.STUDY, DCMHEADER_FRAME_OF_REFERENCE_UID: FOR_CT})
+			for uid in sop_instance_uids]
+		return SimpleNamespace(series_uid=series_uid, pk=series_uid, slices_collection=slices,
+			model_patient=SimpleNamespace(patientid='p1'),
+			parent=SimpleNamespace(study_uid=study_uid or self.STUDY, hmeta_key='study', hmeta='study meta'))
+
+	def encode(self, sx, labels=('femur', 'pelvis'), **kwargs):
+		'''	Encode the models without uploading; returns the datasets as serialized, keyed to the labels
+		'''
+		encoded = {}
+
+		def presave(mlabel, dcm):
+			stream = BytesIO()
+			dcm.save_as(stream)
+			stream.seek(0)
+			encoded[mlabel] = dcmread(stream)
+
+		dcm_encode_m3d_models(sx, dict((label, BytesIO(b'solid x\nendsolid x\n')) for label in labels),
+			presave_callback=presave, dry_run=True, **kwargs)
+		return encoded
+
+	def setUp(self):
+		self.hip = self.series('1.2.3.hip', ['1.9.1', '1.9.2'])
+		self.knee = self.series('1.2.3.knee', ['1.9.3'])
+
+	def referenced(self, ds):
+		return [(str(item.SeriesInstanceUID), len(item.ReferencedInstanceSequence)) for item in ds.ReferencedSeriesSequence]
+
+	def test_default_is_unchanged(self):
+		'''	Without the new arguments a model references the linked series and carries no Source
+			Instance Sequence
+		'''
+		for ds in self.encode(self.hip).values():
+			self.assertEqual(self.referenced(ds), [('1.2.3.hip', 2)])
+			self.assertNotIn(DCMHEADER_SOURCE_INSTANCE_SEQUENCE, ds)
+			self.assertEqual(dcm_source_references(ds), [])
+
+	def test_sources_of_every_model(self):
+		for ds in self.encode(self.hip, source_series=[self.hip, self.knee]).values():
+			self.assertEqual(self.referenced(ds), [('1.2.3.hip', 2), ('1.2.3.knee', 1)])
+			self.assertNotIn(DCMHEADER_SOURCE_INSTANCE_SEQUENCE, ds)
+
+	def test_sources_by_model(self):
+		'''	A label without an entry keeps the linked series; a model may leave the linked series out
+		'''
+		encoded = self.encode(self.hip, labels=('femur', 'pelvis', 'knee'),
+			source_series={'femur': [self.hip, self.knee], 'knee': self.knee}, source_form=DCM_SOURCE_FORM_SERIES)
+		self.assertEqual(self.referenced(encoded['femur']), [('1.2.3.hip', 2), ('1.2.3.knee', 1)])
+		self.assertEqual(self.referenced(encoded['pelvis']), [('1.2.3.hip', 2)])
+		self.assertEqual(self.referenced(encoded['knee']), [('1.2.3.knee', 1)])
+
+		self.assertEqual([(r.form, r.series_uid, r.study_uid) for r in dcm_source_references(encoded['femur'])],
+			[(DCM_SOURCE_FORM_SERIES, '1.2.3.hip', None), (DCM_SOURCE_FORM_SERIES, '1.2.3.knee', None)])
+		self.assertEqual([r.series_uid for r in dcm_source_references(encoded['pelvis'])], ['1.2.3.hip'])
+		self.assertEqual([r.series_uid for r in dcm_source_references(encoded['knee'])], ['1.2.3.knee'])
+
+		with self.assertRaises(ValueError):
+			self.encode(self.hip, source_series={'femur': []})
+
+	def test_source_form_for_the_linked_series(self):
+		ds = self.encode(self.hip, source_form=DCM_SOURCE_FORM_SERIES)['femur']
+		self.assertEqual(self.referenced(ds), [('1.2.3.hip', 2)])
+		self.assertEqual([(r.form, r.series_uid) for r in dcm_source_references(ds)], [(DCM_SOURCE_FORM_SERIES, '1.2.3.hip')])
+
+	def test_instance_form(self):
+		ds = self.encode(self.hip, source_series=[self.hip, self.knee], source_form=DCM_SOURCE_FORM_INSTANCE)['femur']
+		self.assertEqual([(r.form, r.series_uid, r.sop_class_uid, r.sop_instance_uid) for r in dcm_source_references(ds)], [
+			(DCM_SOURCE_FORM_INSTANCE, None, self.SOP_CT, '1.9.1'), (DCM_SOURCE_FORM_INSTANCE, None, self.SOP_CT, '1.9.3')])
+
+		with self.assertRaises(ValueError):
+			self.encode(self.hip, source_form='slice')
+
+	def other_studies(self, ds):
+		'''	(study, [(series, instances)]) of the Studies Containing Other Referenced Instances Sequence
+		'''
+		return [(str(study.StudyInstanceUID), [(str(item.SeriesInstanceUID), len(item.ReferencedInstanceSequence))
+			for item in study.ReferencedSeriesSequence]) for study in ds.get(DCMHEADER_OTHER_STUDIES_REF_SEQ, [])]
+
+	def test_series_of_another_study(self):
+		'''	A source of another study is recorded under its study (Common Instance Reference), in
+			both forms, and a series item of the Source Instance Sequence carries the study
+		'''
+		other = self.series('1.2.3.other', ['1.9.4'], study_uid='1.2.3.study2')
+		for form in (DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE, None):
+			ds = self.encode(self.hip, source_series=[self.hip, other], source_form=form)['femur']
+			self.assertEqual(self.referenced(ds), [('1.2.3.hip', 2)])
+			self.assertEqual(self.other_studies(ds), [('1.2.3.study2', [('1.2.3.other', 1)])])
+
+		ds = self.encode(self.hip, source_series=[self.hip, other], source_form=DCM_SOURCE_FORM_SERIES)['femur']
+		self.assertEqual([(r.series_uid, r.study_uid) for r in dcm_source_references(ds)],
+			[('1.2.3.hip', None), ('1.2.3.other', '1.2.3.study2')])
+		ds = self.encode(self.hip, source_series=[self.hip, other], source_form=DCM_SOURCE_FORM_INSTANCE)['femur']
+		self.assertEqual([(r.form, r.sop_instance_uid, r.study_uid) for r in dcm_source_references(ds)],
+			[(DCM_SOURCE_FORM_INSTANCE, '1.9.1', None), (DCM_SOURCE_FORM_INSTANCE, '1.9.4', None)])
+
+		# Models of one study only carry no sequence of other studies
+		self.assertNotIn(DCMHEADER_OTHER_STUDIES_REF_SEQ, self.encode(self.hip, source_series=[self.hip, self.knee])['femur'])
+
+	def test_study_of_the_model_set_by_its_headers(self):
+		'''	The references are arranged by the study the model is written with: a model moved to the
+			study of one source by its instance headers sees the linked series as the foreign one
+		'''
+		other = self.series('1.2.3.other', ['1.9.4'], study_uid='1.2.3.study2')
+		for form in (DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE):
+			encoded = self.encode(self.hip, source_series=[self.hip, other], source_form=form,
+				m3d_instance_headers={'femur': {'StudyInstanceUID': '1.2.3.study2'}})
+			moved, kept = encoded['femur'], encoded['pelvis']
+			self.assertEqual(str(moved.StudyInstanceUID), '1.2.3.study2')
+			self.assertEqual(self.referenced(moved), [('1.2.3.other', 1)])
+			self.assertEqual(self.other_studies(moved), [(self.STUDY, [('1.2.3.hip', 2)])])
+			self.assertEqual(self.referenced(kept), [('1.2.3.hip', 2)])
+			self.assertEqual(self.other_studies(kept), [('1.2.3.study2', [('1.2.3.other', 1)])])
+
+		moved = self.encode(self.hip, source_series=[self.hip, other], source_form=DCM_SOURCE_FORM_SERIES,
+			m3d_instance_headers={'femur': {'StudyInstanceUID': '1.2.3.study2'}})['femur']
+		self.assertEqual([(r.series_uid, r.study_uid) for r in dcm_source_references(moved)],
+			[('1.2.3.hip', self.STUDY), ('1.2.3.other', None)])
+
+		# Every source of another study: no Referenced Series Sequence is written
+		ds = self.encode(self.hip, source_series=[other])['femur']
+		self.assertNotIn(DCMHEADER_SR_REF_SERIES_SEQ, ds)
+		self.assertEqual(self.other_studies(ds), [('1.2.3.study2', [('1.2.3.other', 1)])])
+
+	def test_inherited_reference_sequences_are_replaced(self):
+		'''	Reference sequences which reach the model through the series headers (a template taken
+			from another model) do not survive beside the references of the model's own sources
+		'''
+		other = self.series('1.2.3.other', ['1.9.4'], study_uid='1.2.3.study2')
+		template = self.encode(self.hip, source_series=[self.hip, other], source_form=DCM_SOURCE_FORM_SERIES)['femur']
+		inherited = {DCMHEADER_SR_REF_SERIES_SEQ: template.ReferencedSeriesSequence,
+			DCMHEADER_OTHER_STUDIES_REF_SEQ: template[DCMHEADER_OTHER_STUDIES_REF_SEQ].value,
+			DCMHEADER_SOURCE_INSTANCE_SEQUENCE: template[DCMHEADER_SOURCE_INSTANCE_SEQUENCE].value}
+		source_ids = lambda ds: [r.series_uid or r.sop_instance_uid for r in dcm_source_references(ds)]
+		self.assertEqual(source_ids(template), ['1.2.3.hip', '1.2.3.other'])
+
+		for form in (None, DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE):
+			# Only the local source: the foreign group of the template is removed
+			ds = self.encode(self.hip, source_series=[self.hip], source_form=form, m3d_series_headers=dict(inherited))['femur']
+			self.assertEqual(self.referenced(ds), [('1.2.3.hip', 2)])
+			self.assertNotIn(DCMHEADER_OTHER_STUDIES_REF_SEQ, ds)
+			self.assertEqual(source_ids(ds), {None: [], DCM_SOURCE_FORM_SERIES: ['1.2.3.hip'], DCM_SOURCE_FORM_INSTANCE: ['1.9.1']}[form])
+
+			# Only the foreign source: the local group of the template is removed
+			ds = self.encode(self.hip, source_series=[other], source_form=form, m3d_series_headers=dict(inherited))['femur']
+			self.assertNotIn(DCMHEADER_SR_REF_SERIES_SEQ, ds)
+			self.assertEqual(self.other_studies(ds), [('1.2.3.study2', [('1.2.3.other', 1)])])
+			self.assertEqual(source_ids(ds), {None: [], DCM_SOURCE_FORM_SERIES: ['1.2.3.other'], DCM_SOURCE_FORM_INSTANCE: ['1.9.4']}[form])
+
+			# With the form off no Source Instance Sequence is written, so the one of the template must not remain
+			if form is None:
+				self.assertNotIn(DCMHEADER_SOURCE_INSTANCE_SEQUENCE, ds)
+
+		# A Source Instance Sequence given for the instance is kept, with the form off or on
+		for form in (None, DCM_SOURCE_FORM_SERIES):
+			kept = self.encode(self.hip, source_series=[self.knee], source_form=form, m3d_series_headers=dict(inherited),
+				m3d_instance_headers={'femur': {DCMHEADER_SOURCE_INSTANCE_SEQUENCE: inherited[DCMHEADER_SOURCE_INSTANCE_SEQUENCE]}})
+			self.assertEqual(source_ids(kept['femur']), ['1.2.3.hip', '1.2.3.other'])
+			self.assertEqual(source_ids(kept['pelvis']), ['1.2.3.knee'] if form else [])
+
+		# A sequence given for the instance is kept as given
+		kept = self.encode(self.hip, source_series=[self.hip], m3d_series_headers=dict(inherited),
+			m3d_instance_headers={'femur': {DCMHEADER_OTHER_STUDIES_REF_SEQ: inherited[DCMHEADER_OTHER_STUDIES_REF_SEQ]}})
+		self.assertEqual(self.other_studies(kept['femur']), [('1.2.3.study2', [('1.2.3.other', 1)])])
+		self.assertNotIn(DCMHEADER_OTHER_STUDIES_REF_SEQ, kept['pelvis'])
+
+		# Without the source arguments the headers pass through as before
+		legacy = self.encode(self.hip, m3d_series_headers=dict(inherited))['femur']
+		self.assertEqual(self.other_studies(legacy), [('1.2.3.study2', [('1.2.3.other', 1)])])
+		self.assertEqual(source_ids(legacy), ['1.2.3.hip', '1.2.3.other'])
+
+	def test_effective_sources_are_checked_before_any_upload(self):
+		'''	The sources each model will use are checked before the first model is encoded or uploaded:
+			the linked series where a model falls back to it, and each resource on its own even when two
+			resources carry the same Series Instance UID
+		'''
+		def incomplete(series_uid):
+			sx = self.series(series_uid, ['1.9.6', '1.9.7'])
+			sx.slices_collection[1].sop_instance_uid = ''
+			return sx
+
+		uploads, saved = [], []
+		def attempt(sx, **kwargs):
+			del uploads[:], saved[:]
+			sx.pacs = SimpleNamespace(upload_image=lambda stream: uploads.append(stream))
+			return dcm_encode_m3d_models(sx, {'femur': BytesIO(b'solid x\nendsolid x\n'), 'pelvis': BytesIO(b'solid x\nendsolid x\n')},
+				presave_callback=lambda mlabel, dcm: saved.append(mlabel), **kwargs)
+
+		for form in (None, DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE):
+			# Only the first model names a source: the second falls back to the linked series, which is incomplete
+			linked = incomplete('1.2.3.linked')
+			with self.assertRaises(ValueError):
+				attempt(linked, source_series={'femur': [self.hip]}, source_form=form)
+			self.assertEqual((saved, uploads), ([], []))
+
+			# Two resources of one Series Instance UID: the second is the incomplete one
+			with self.assertRaises(ValueError):
+				attempt(self.hip, source_series={'femur': [self.series('1.2.3.same', ['1.9.6', '1.9.7'])], 'pelvis': [incomplete('1.2.3.same')]},
+					source_form=form)
+			self.assertEqual((saved, uploads), ([], []))
+
+			# A linked series which supplies the headers only is not a source and is not checked
+			linked = incomplete('1.2.3.linked')
+			attempt(linked, source_series=iter([self.hip, self.knee]), source_form=form)
+			self.assertEqual((saved, len(uploads)), (['femur', 'pelvis'], 2))
+
+		# The linked series a model falls back to has no usable Series Instance UID. Named as a source it is
+		# refused the same way, and as a supplier of headers only it is not checked.
+		for form in (None, DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE):
+			for series_uid in (None, '   '):
+				unnamed = self.series('1.2.3.linked', ['1.9.6', '1.9.7'])
+				unnamed.series_uid = series_uid
+				with self.assertRaises(ValueError):
+					attempt(unnamed, source_series={'femur': [self.hip]}, source_form=form)
+				self.assertEqual((saved, uploads), ([], []))
+				with self.assertRaises(ValueError):
+					attempt(unnamed, source_series={'femur': [self.hip], 'pelvis': [unnamed]}, source_form=form)
+				self.assertEqual((saved, uploads), ([], []))
+
+				attempt(unnamed, source_series={'femur': [self.hip], 'pelvis': [self.knee]}, source_form=form)
+				self.assertEqual((saved, len(uploads)), (['femur', 'pelvis'], 2))
+
+		# With a form and no source series the linked series is the source of every model
+		with self.assertRaises(ValueError):
+			attempt(incomplete('1.2.3.linked'), source_form=DCM_SOURCE_FORM_SERIES)
+		self.assertEqual((saved, uploads), ([], []))
+
+		# Without the source arguments the encoder runs as before
+		attempt(self.hip)
+		self.assertEqual((saved, len(uploads)), (['femur', 'pelvis'], 2))
+
+	def test_sources_are_read_once(self):
+		'''	A generator of sources serves every model and both sequences
+		'''
+		expected = [('1.2.3.hip', 2), ('1.2.3.knee', 1)]
+		for form in (None, DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE):
+			encoded = self.encode(self.hip, source_series=iter([self.hip, self.knee]), source_form=form)
+			self.assertEqual([self.referenced(encoded[label]) for label in ('femur', 'pelvis')], [expected, expected])
+			self.assertEqual([len(dcm_source_references(encoded[label])) for label in ('femur', 'pelvis')], [2 if form else 0]*2)
+
+			encoded = self.encode(self.hip, source_series={'femur': iter([self.hip, self.knee]), 'pelvis': (s for s in [self.knee])},
+				source_form=form)
+			self.assertEqual(self.referenced(encoded['femur']), expected)
+			self.assertEqual(self.referenced(encoded['pelvis']), [('1.2.3.knee', 1)])
+			self.assertEqual([len(dcm_source_references(encoded[label])) for label in ('femur', 'pelvis')], [2, 1] if form else [0, 0])
+
+	def test_invalid_sources_are_refused_before_any_model_is_encoded(self):
+		empty = self.series('1.2.3.empty', [])
+		empty.slices_collection = []
+		for kwargs in ({'source_series': [self.hip, empty]}, {'source_series': {'pelvis': [empty]}},
+				{'source_series': {'pelvis': iter([])}}, {'source_series': iter([])}, {'source_series': ['1.2.3.hip']},
+				{'source_form': 'slice'},
+				# A source of the second model whose second instance has no SOP Instance UID
+				{'source_series': {'pelvis': [SimpleNamespace(series_uid='1.2.3.bad', slices_collection=[
+					SimpleNamespace(sop_class_uid=self.SOP_CT, sop_instance_uid='1.9.8'),
+					SimpleNamespace(sop_class_uid=self.SOP_CT, sop_instance_uid='')])]}}):
+			for form in (None, DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE):
+				saved = []
+				with self.assertRaises(ValueError):
+					dcm_encode_m3d_models(self.hip, {'femur': BytesIO(b'solid x\nendsolid x\n'), 'pelvis': BytesIO(b'solid x\nendsolid x\n')},
+						presave_callback=lambda mlabel, dcm: saved.append(mlabel), dry_run=True,
+						**dict({'source_form': form}, **kwargs))
+				self.assertEqual(saved, [])
+
+	def test_instance_headers_replace_the_sequences(self):
+		item = Dataset()
+		item.SeriesInstanceUID = '1.2.3.seg'
+		ds = self.encode(self.hip, source_form=DCM_SOURCE_FORM_SERIES,
+			m3d_instance_headers={'femur': {DCMHEADER_SOURCE_INSTANCE_SEQUENCE: Sequence([item])}})['femur']
+		self.assertEqual([r.series_uid for r in dcm_source_references(ds)], ['1.2.3.seg'])
 
 
 if __name__ == '__main__':
