@@ -136,3 +136,41 @@ frame.frame_of_reference_uid, frame.units, frame.scale_to('m'), frame.frame_sour
 the M3D model classes. The STL encoders (`sonador.tasks.media.dcm_encode_stl`,
 `sonador.tasks.m3d.dcm_encode_m3d_models`) record the units of the encoded coordinates
 (`stl_units`, millimetres by default) and copy the frame of reference of the source series.
+
+### Source Series of M3D Models
+`dcm_encode_m3d_models(sx, models)` links every model to the series `sx`: one Referenced Series
+Sequence item that lists the instances of `sx`. Two optional arguments describe a model that was
+derived from other series, or from several:
+
+* `source_series` names the series the geometry was derived from: an iterable for every model, or a
+  dict of iterables keyed to the model labels (any iterable, read once before the first model is
+  encoded). A label without an entry keeps `sx`. Each source is a series resource with its instances;
+  a source without instances is refused before anything is encoded. A source of the model's own study
+  is an item of the Referenced Series Sequence, with the instances of the source. A source of another
+  study is recorded under the Studies Containing Other Referenced Instances Sequence (0008,1200),
+  grouped by study, as the Common Instance Reference module requires (PS3.3 C.12.2). The study of a
+  model is the one it is written with, after the series and instance headers are applied.
+* `source_form` adds a Source Instance Sequence (0042,0013) with one item per source. The Sonador
+  Viewer reads this sequence as the evidence of the lineage of a model, and draws the landmark sets
+  of a source series on the model without a selection by the user. A Referenced Series Sequence alone
+  marks the model as possibly related to the series.
+
+```python
+from sonador.apisettings import DCM_SOURCE_FORM_SERIES, DCM_SOURCE_FORM_INSTANCE
+from sonador.tasks.m3d import dcm_encode_m3d_models
+
+dcm_encode_m3d_models(hip_ct, {'Femur': femur_stl, 'Hemipelvis': pelvis_stl},
+    source_series={'Femur': [hip_ct, knee_ct]},     # the hemipelvis keeps hip_ct
+    source_form=DCM_SOURCE_FORM_SERIES)
+```
+
+| `source_form` | Item | Notes |
+| --- | --- | --- |
+| `DCM_SOURCE_FORM_SERIES` | Series Instance UID of the source, and its Study Instance UID when the source is in another study than the model | A Sonador convention (Sonador-SR 0.3). The standard defines instance items only (PS3.3 C.24.2). One item per source keeps a model built from several series small. |
+| `DCM_SOURCE_FORM_INSTANCE` | Referenced SOP Class UID and Referenced SOP Instance UID of the first instance of the source | A representative reference in the item shape of the standard (PS3.3 C.24.2): one instance stands for the series. The item does not enumerate every contributing instance; the Referenced Series Sequence lists them. |
+| `None` (default) | No sequence | The models are encoded as before the arguments were added. |
+
+Without the two arguments the output of the encoder is unchanged. The writers
+(`dcm_encode_source_reference`, `dcm_encode_source_instance_seq`, `dcm_encode_common_instance_reference`)
+are in `sonador.imaging.helpers.dcmref`, and `sonador.imaging.helpers.headers.dcm_source_references` reads
+the items back with their form.
