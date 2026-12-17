@@ -5,14 +5,14 @@
 	(`dicom_imagetype`), the coded series attributes and the record of modified attributes
 	(`dicom_codes`), the header and Image Type constants (`dicom_constants`), the timepoint value with
 	its reader and writer (`dicom_timepoint`), the stored pixel representation and compression of
-	pixel data (`dicom_pixeldata`) and the classification of landmark sets against M3D models
-	(`dicom_m3d_landmarks`). No server connection is needed.
+	pixel data (`dicom_pixeldata`), the classification of landmark sets against M3D models
+	(`dicom_m3d_landmarks`) and the export of a GLB scene as a new M3D series (`dicom_m3d_glb`). No server connection is needed.
 
 		python -m unittest sonador.ftests.test_dicom.dicom_encoding sonador.ftests.test_dicom.dicom_m3d \
 			sonador.ftests.test_dicom.dicom_references sonador.ftests.test_dicom.dicom_imagetype \
 			sonador.ftests.test_dicom.dicom_codes sonador.ftests.test_dicom.dicom_constants \
 			sonador.ftests.test_dicom.dicom_timepoint sonador.ftests.test_dicom.dicom_pixeldata \
-			sonador.ftests.test_dicom.dicom_m3d_landmarks
+			sonador.ftests.test_dicom.dicom_m3d_landmarks sonador.ftests.test_dicom.dicom_m3d_glb
 '''
 from .dicom_encoding import *
 from .dicom_m3d import *
@@ -23,3 +23,4 @@ from .dicom_constants import *
 from .dicom_timepoint import *
 from .dicom_pixeldata import *
 from .dicom_m3d_landmarks import *
+from .dicom_m3d_glb import *

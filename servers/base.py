@@ -280,7 +280,7 @@ class OrthancServerBase(SonadorBaseObject):
 
 					# Reset position of image before attempting upload
 					img.seek(0)
-					r = self.upload_image(
+					return self.upload_image(
 						img, headers=headers, retry_count=retry_count+1, retry_limit=retry_limit, verify=verify,
 						pause_for_retry=pause_for_retry, **pick(kwargs, ('timeout',)))
 
