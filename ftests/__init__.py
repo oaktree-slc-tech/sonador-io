@@ -24,3 +24,4 @@ from .tests_ext_dicomweb_viewer import *
 from .test_sr import *
 from .test_dicom import *
 from .test_models import *
+from .test_tasks import *
