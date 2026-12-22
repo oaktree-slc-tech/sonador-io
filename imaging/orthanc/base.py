@@ -72,6 +72,12 @@ def prefer_async(headers, asynchronous):
 FILEARCHIVE_TYPE_ZIPARCHIVE = 'zip'
 FILEARCHIVE_TYPE_DICOMDIR = 'dicomdir'
 FILEARCHIVE_TYPE_SUPPORTED = (FILEARCHIVE_TYPE_ZIPARCHIVE, FILEARCHIVE_TYPE_DICOMDIR)
+FILEARCHIVE_CHUNK_SIZE = 1024 * 1024
+
+
+class ImagingDownloadCancelled(Exception):
+	'''	Raised when the caller of a download asked for it to stop before it finished
+	'''
 
 
 def parse_image_orientation(coords):
@@ -640,8 +646,90 @@ class ImagingResourceMixin(SonadorResourceCacheMixin, ImagingResourceCoreMixin):
 	def type(self):
 		return self._objectdata.get('Type')
 
+	def filearchive_endpoint(self, filearchive_type=FILEARCHIVE_TYPE_DICOMDIR):
+		'''	Endpoint of the resource archive of the requested type: the ZIP archive of the DICOM files
+			(`FILEARCHIVE_TYPE_ZIPARCHIVE`) or the DICOMDIR media archive (`FILEARCHIVE_TYPE_DICOMDIR`).
+
+			@input filearchive_type (str, default=FILEARCHIVE_TYPE_DICOMDIR): archive type
+
+			@returns str: endpoint relative to the imaging server
+		'''
+		if filearchive_type == FILEARCHIVE_TYPE_ZIPARCHIVE:
+			return self.filearchive_url
+		if filearchive_type == FILEARCHIVE_TYPE_DICOMDIR:
+			return self.dicomdir_url
+
+		raise TypeError('Unable to download archive of image data, invalid archive type: %s' % filearchive_type)
+
+	def _filearchive_request(self, filearchive_type, verify=None, **kwargs):
+		'''	Request the archive of the resource from the imaging server.
+
+			@input filearchive_type (str): archive type
+			@input verify (bool or str, default=None): TLS verification of the request
+			@input kwargs: passed to the request (`stream=True` to read the archive as it arrives)
+
+			@returns requests.Response
+		'''
+		return self.pacs._request_get(
+			self.pacs.orthanc_apiurl(self.filearchive_endpoint(filearchive_type)),
+			lambda r: request_client_error(
+				'Unable to retrieve DICOM resource file data for %s on server % s. Status code: %s.' % (self.filearchive_url, self.pacs.server_label, r.status_code),
+				r),
+			headers=self.pacs.orthanc_request_headers(), verify=verify, **kwargs)
+
+	def download_filearchive(self, fileobj, filearchive_type=FILEARCHIVE_TYPE_DICOMDIR, verify=None,
+			chunk_size=FILEARCHIVE_CHUNK_SIZE, progress=None, cancelled=None):
+		'''	Write the ZIP archive of all data associated with the resource to a file as it arrives, so
+			that the archive is never held in memory. Makes one request.
+
+			@input fileobj (binary file object): open, writable file the archive is written to
+			@input filearchive_type (str, default=FILEARCHIVE_TYPE_DICOMDIR): archive type
+			@input verify (bool or str, default=None): TLS verification of the request
+			@input chunk_size (int, default=FILEARCHIVE_CHUNK_SIZE): bytes read from the server at a time
+			@input progress (callable, default=None): called as `progress(received, expected)` after
+				each chunk with the bytes written so far and the size the server announced (None when
+				it announced none, as for an archive the server builds while sending it)
+			@input cancelled (callable, default=None): called before each chunk is written; a true
+				result stops the transfer with `ImagingDownloadCancelled`
+
+			@returns int: bytes written
+		'''
+		r = self._filearchive_request(filearchive_type, verify=verify, stream=True)
+		try:
+			expected = int(r.headers.get('Content-Length') or 0) or None
+			received = 0
+			for chunk in r.iter_content(chunk_size=chunk_size):
+				if cancelled is not None and cancelled():
+					raise ImagingDownloadCancelled('Download of the archive of %s was cancelled' % self.pk)
+
+				fileobj.write(chunk)
+				received += len(chunk)
+				if progress is not None:
+					progress(received, expected)
+
+			return received
+		finally:
+			r.close()
+
+	def statistics(self, verify=None):
+		'''	Storage statistics of the resource as the imaging server reports them: the number of
+			child resources and the stored size (`DiskSize` and `UncompressedSize`, bytes as strings).
+			The stored size is an upper estimate of the size of the resource archive. Makes one request.
+
+			@input verify (bool or str, default=None): TLS verification of the request
+
+			@returns dict
+		'''
+		return self.pacs._request_get(
+			self.pacs.orthanc_apiurl(posixpath.join(self.resource_url, 'statistics')),
+			lambda r: request_client_error(
+				'Unable to retrieve statistics for %s on server %s. Status code: %s.' % (self.resource_url, self.pacs.server_label, r.status_code),
+				r),
+			headers=self.pacs.orthanc_request_headers(), verify=verify).json()
+
 	def filearchive(self, cache=False, filearchive_type=FILEARCHIVE_TYPE_DICOMDIR, verify=None, **kwargs):
-		'''	Retrieve a ZIP archive of all data associated with the resource.
+		'''	Retrieve a ZIP archive of all data associated with the resource. The archive is held in
+			memory; `download_filearchive` writes it to a file as it arrives instead.
 
 			@input cache (bool, default=False): Cache the data locally to speed up access.
 
@@ -651,21 +739,8 @@ class ImagingResourceMixin(SonadorResourceCacheMixin, ImagingResourceCoreMixin):
 		if getattr(self, '_filearchive', None):
 			return self._filearchive
 
-		# Determine URL from which to retrieve the data
-		if filearchive_type == FILEARCHIVE_TYPE_ZIPARCHIVE:
-			filearchive_url = self.filearchive_url
-		elif filearchive_type == FILEARCHIVE_TYPE_DICOMDIR:
-			filearchive_url = self.dicomdir_url
-		else:
-			raise TypeError('Unable to download archive of image data, invalid archive type: %s' % filearchive_type)
-
 		# Retrieve file data from Orthanc
-		r = self.pacs._request_get(
-			self.pacs.orthanc_apiurl(filearchive_url), 
-			lambda r: request_client_error(
-				'Unable to retrieve DICOM resource file data for %s on server % s. Status code: %s.' % (self.filearchive_url, self.pacs.server_label, r.status_code),
-				r),
-			headers=self.pacs.orthanc_request_headers(), verify=verify)
+		r = self._filearchive_request(filearchive_type, verify=verify)
 
 		# Initialize file archive from request data, cache (if indicated)
 		farchive = response2filearchive(r, **kwargs)
