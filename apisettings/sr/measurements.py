@@ -545,7 +545,8 @@ def srencode_measurement_children(measurement, layout=None, diagnostics=None, st
 	children = srencode_meta_items(measurement)
 	children.extend(srencode_measurement_views(measurement, diagnostics=diagnostics, strict=strict))
 	children.extend(srencode_measurement_provenance(measurement))
-	children.extend(srencode_display_items(measurement.display, layout=layout))
+	children.extend(srencode_display_items(measurement.display, layout=layout, siblings=measurement.extra_items, diagnostics=diagnostics,
+		strict=strict, path=_path(measurement.tracking_uid)))
 	children.extend(srcontent_extra_items(measurement.extra_items))
 	return children
 
@@ -1358,7 +1359,8 @@ def srencode_circle(measurement, sr_template=None, layout=None, diagnostics=None
 			children = srencode_meta_items(measurement)
 			children.extend(srencode_measurement_views(measurement, diagnostics=diagnostics, strict=strict))
 			children.extend(srencode_measurement_provenance(measurement))
-			children.extend(srencode_display_items(measurement.display, layout=layout))
+			children.extend(srencode_display_items(measurement.display, layout=layout, siblings=extras[role], diagnostics=diagnostics,
+				strict=strict, path=_path(measurement.tracking_uid)))
 			children.extend(srencode_construction_points(measurement))
 		children.extend(srcontent_extra_items(extras[role]))
 		if children:
@@ -1857,7 +1859,8 @@ def srencode_bidirectional(measurement, sr_template=None, layout=None, diagnosti
 			children = srencode_meta_items(measurement)
 			children.extend(srencode_measurement_views(measurement, diagnostics=diagnostics, strict=strict))
 			children.extend(srencode_measurement_provenance(measurement))
-			children.extend(srencode_display_items(measurement.display, layout=layout))
+			children.extend(srencode_display_items(measurement.display, layout=layout, siblings=extras[role], diagnostics=diagnostics,
+				strict=strict, path=_path(measurement.tracking_uid)))
 		children.extend(srcontent_extra_items(extras[role]))
 		if children:
 			if not hasattr(item, 'ContentSequence'):

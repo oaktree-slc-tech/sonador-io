@@ -119,7 +119,8 @@ def srencode_arrow(arrow, sr_template=None, layout=None, diagnostics=None, stric
 	children.extend(srencode_meta_items(arrow))
 	children.extend(srencode_measurement_views(arrow, diagnostics=diagnostics, strict=strict))
 	children.extend(srencode_measurement_provenance(arrow))
-	children.extend(srencode_display_items(arrow.display, layout=layout))
+	children.extend(srencode_display_items(arrow.display, layout=layout, siblings=arrow.extra_items, diagnostics=diagnostics, strict=strict,
+		path=path))
 	children.extend(srcontent_extra_items(arrow.extra_items))
 
 	evaluation = sr_template(arrow.name, arrow.finding)

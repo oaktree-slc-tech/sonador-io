@@ -823,7 +823,7 @@ def _patched_coordinate(landmark, lset, edited):
 		relationship_type=RelationshipTypeValues.INFERRED_FROM)
 
 
-def _landmark_item(landmark, lset, diagnostics, path):
+def _landmark_item(landmark, lset, diagnostics, path, strict=False):
 	'''	Landmark item of an edited set: the item as read (with a provisional identity written) when the landmark and its
 		place are unchanged, else the item of the 0.3 form.
 	'''
@@ -841,14 +841,14 @@ def _landmark_item(landmark, lset, diagnostics, path):
 		children.append(TextContentItem(name=DCMSR_MEASUREMENT_DESCRIPTION, value=landmark.description,
 			relationship_type=RelationshipTypeValues.HAS_PROPERTIES))
 	children.extend(name_children)
-	children.extend(srencode_display_items(landmark.display))
+	children.extend(srencode_display_items(landmark.display, siblings=landmark.extra_items, diagnostics=diagnostics, strict=strict, path=path))
 	children.extend(srcontent_extra_items(landmark.extra_items))
 	item = CodeContentItem(name=DCMSR_LANDMARK, value=value, relationship_type=RelationshipTypeValues.CONTAINS)
 	item.ContentSequence = ContentSequence(children)
 	return item
 
 
-def _finding_item(lset, diagnostics, path):
+def _finding_item(lset, diagnostics, path, strict=False):
 	value, name_children = _name_items(lset, diagnostics, path, landmark=False)
 	children = []
 	if lset.description:
@@ -858,7 +858,9 @@ def _finding_item(lset, diagnostics, path):
 	if lset.is_patient and lset.series_uid:
 		children.append(UIDRefContentItem(name=DCMSR_MEASUREMENT_SOURCE_SERIES, value=lset.series_uid,
 			relationship_type=RelationshipTypeValues.HAS_PROPERTIES))
-	children.extend(srencode_display_items(lset.display))
+	# A display container kept at group level would be read as the set's (the legacy layout) if its Finding had none
+	siblings = tuple(lset.extra_items) + tuple(item for _, item in (lset._parsed or {}).get('opaque', ()))
+	children.extend(srencode_display_items(lset.display, siblings=siblings, diagnostics=diagnostics, strict=strict, path=path))
 	children.extend(srcontent_extra_items(lset.extra_items))
 	item = CodeContentItem(name=DCMSR_FINDING, value=value, relationship_type=RelationshipTypeValues.CONTAINS)
 	item.ContentSequence = ContentSequence(children)
@@ -926,11 +928,13 @@ def srencode_landmark_set(lset, diagnostics=None, strict=False, images=None, **k
 
 		@input lset (LandmarkSet)
 		@input diagnostics (list, default=None)
+		@input strict (bool, default=False): refuse a display hint value outside the registry in a new or edited set, unless
+			it is the value read
 		@input images (mapping, default=None): `ImageMetadata` (or a `(columns, rows)` tuple) by SOP Instance UID, to check the
 			image reference and points of an image-domain set
 
 		@returns highdicom MeasurementsAndQualitativeEvaluations
-		@raises SRDiagnosticError for a set that cannot be written, or a group holding a by-reference item
+		@raises SRDiagnosticError for a set or a display hint that cannot be written, or a group holding a by-reference item
 	'''
 	parsed = lset._parsed or {}
 	if parsed.get('raw') is not None and not lset.edited:
@@ -958,11 +962,11 @@ def srencode_landmark_set(lset, diagnostics=None, strict=False, images=None, **k
 		slots.setdefault(key, []).append(item)
 	for item in srcontent_extra_items(slots['start']):
 		content.append(item)
-	content.append(_finding_item(lset, diagnostics, path))
+	content.append(_finding_item(lset, diagnostics, path, strict=strict))
 	for item in srcontent_extra_items(slots['finding']):
 		content.append(item)
 	for index, landmark in enumerate(current):
-		content.append(_landmark_item(landmark, lset, diagnostics, '%s, landmark %d' % (path, index + 1)))
+		content.append(_landmark_item(landmark, lset, diagnostics, '%s, landmark %d' % (path, index + 1), strict=strict))
 		for item in srcontent_extra_items(slots.get(id(landmark), [])):
 			content.append(item)
 	return template

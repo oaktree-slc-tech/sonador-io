@@ -39,7 +39,8 @@ from ...apisettings.sr import srcode2dataset, dataset2srcode, dcm_code_value, dc
 	SR_CONDITION_PREDECESSOR_CHAIN_UNVERIFIED, SR_CONDITION_EMPTY_REPORT_CONTENT, sr_diagnostics_with
 from ...apisettings.sr.seriestag import DCMSR_TRACKING_ID_SERIES_TAG, SONADOR_MEASUREMENT_TYPE_SERIES_TAG, \
 	DCMSR_MEASUREMENT_DESCRIPTION, DCMSR_MEASUREMENT_TEXT, DCMSR_MEASUREMENT_LOCATION, DCMSR_DISPLAY_ATTRIBUTES, \
-	DCMSR_DISPLAY_COLOR, DCMSR_DISPLAY_COLOR_ROLES, SONADOR_SR_TEMPLATE_ID, SONADOR_SR_MAPPING_RESOURCE, DCMR_TEMPLATE_ID, \
+	DCMSR_DISPLAY_COLOR, DCMSR_DISPLAY_COLOR_ROLES, DCMSR_DISPLAY_HINT, DCMSR_DISPLAY_HINTS, DCMSR_DISPLAY_HINT_VALUES, \
+	SONADOR_SR_TEMPLATE_ID, SONADOR_SR_MAPPING_RESOURCE, DCMR_TEMPLATE_ID, \
 	DCMR_MAPPING_RESOURCE, DCMSR_SOP_CLASS_ENHANCED, DCMSR_SOP_CLASS_COMPREHENSIVE_3D, DCMSR_LAYOUT_NESTED, DCMSR_LAYOUT_FLAT, \
 	color2dcmlab_text, dcmlab2color, measurement_type_for_tracking_id, tracking_id_for_measurement_type
 from ...imaging.helpers.sr import SonadorComprehensiveSR3D, SonadorImagingMeasurementReport
@@ -250,8 +251,8 @@ def expected_group(node, layout):
 		relationship types filled, (b) SELECTED FROM -> INFERRED FROM, (c) version equal to the
 		designator dropped, (d) Sonador-SR concepts carrying an undefined scheme version read at the
 		registered one, (e) group-level properties moved under the
-		Finding, (f) the display form of the writer's document class. Each transformation is recorded
-		so that the caller can assert it happened.
+		Finding, (f) the display form of the writer's document class, (g) an empty colour container left out.
+		Each transformation is recorded so that the caller can assert it happened.
 	'''
 	node = copy.deepcopy(node)
 	applied = set()
@@ -308,6 +309,11 @@ def expected_group(node, layout):
 			display = Node(Dataset()); display.rel, display.vt, display.value = 'HAS PROPERTIES', 'CONTAINER', ('CONTAINER',)
 			display.name = (DCMSR_DISPLAY_ATTRIBUTES.value, 'Sonador-SR', SONADOR_SCHEME_VERSION_03); display.children = [color]
 			finding.children.append(display); applied.add('f')
+
+		for display in finding.find(DCMSR_DISPLAY_ATTRIBUTES.value):
+			for color in display.find(DCMSR_DISPLAY_COLOR.value):
+				if not color.children:
+					display.children.remove(color); applied.add('g')
 	return node, applied
 
 
@@ -386,7 +392,8 @@ class RegistryTestCase(unittest.TestCase):
 	def test_scheme_version(self):
 		self.assertEqual(SONADOR_SCHEME_VERSION, '0.3')
 		for code in (DCMSR_MEASUREMENT_DESCRIPTION, DCMSR_MEASUREMENT_TEXT, DCMSR_MEASUREMENT_LOCATION,
-				DCMSR_DISPLAY_ATTRIBUTES, DCMSR_DISPLAY_COLOR, *DCMSR_DISPLAY_COLOR_ROLES.values()):
+				DCMSR_DISPLAY_ATTRIBUTES, DCMSR_DISPLAY_COLOR, *DCMSR_DISPLAY_COLOR_ROLES.values(), DCMSR_DISPLAY_HINT,
+				*DCMSR_DISPLAY_HINTS.values(), *DCMSR_DISPLAY_HINT_VALUES.values()):
 			self.assertEqual(code.scheme_version, SONADOR_SCHEME_VERSION_03)
 			self.assertEqual(code.scheme_designator, 'Sonador-SR')
 		self.assertEqual([c.value for c in DCMSR_DISPLAY_COLOR_ROLES.values()], [
@@ -395,6 +402,9 @@ class RegistryTestCase(unittest.TestCase):
 			'Sonador-DisplayAttributes.Color.Line', 'Sonador-DisplayAttributes.Color.Text'])
 		self.assertEqual([c.meaning for c in DCMSR_DISPLAY_COLOR_ROLES.values()], ['Background color (CIELab)', 'Border color (CIELab)',
 			'Coded value color (CIELab)', 'Code meaning color (CIELab)', 'Line color (CIELab)', 'Text color (CIELab)'])
+		self.assertEqual([(c.value, c.meaning) for c in (DCMSR_DISPLAY_HINT, *DCMSR_DISPLAY_HINTS.values(), *DCMSR_DISPLAY_HINT_VALUES.values())],
+			[('Sonador-DisplayAttributes.Hint', 'Display hint'), ('Sonador-DisplayAttributes.Hint.Display', 'Initial display state'),
+			('hidden', 'Hidden at first')])
 		self.assertEqual(DCMSR_MEASUREMENT_DESCRIPTION.value, 'Sonador-Measurement.Description')
 
 	def test_tracking_identifiers(self):

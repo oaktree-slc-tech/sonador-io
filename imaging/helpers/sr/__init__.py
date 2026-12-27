@@ -45,6 +45,7 @@ from client.errors import ConfigurationError
 from client.utils.object import pick, omit
 
 from ....apisettings.base import LandmarkSet, LandmarkSetGroup, RawReportGroup
+from ....apisettings.base.sr.findings import _DisplayAttributesMixin
 from ....apisettings.base import DCM_MULTIFRAME_SOP_CLASSES
 from ....apisettings.sr.landmarks import srdoc_legacy_landmark_sets, check_landmark_identities, note_duplicate_identities
 from ....apisettings.base import ImageTransformMatrix, ImageTransformMatrixCollection, \
@@ -61,7 +62,8 @@ from ....apisettings.sr import dcm_encode_reference_frame_transform_matrix, sren
 	SR_CONDITION_DOCUMENT_CLASS_UPGRADED, SR_CONDITION_BY_REFERENCE_ITEM, SR_CONDITION_EMPTY_REPORT_CONTENT, _placeholder_num_values, \
 	_placeholder_code_values
 from ....apisettings.sr.seriestag import DCMSR_SUPPORTED_TEMPLATE_IDS, SONADOR_SR_TEMPLATE_ID, DCMR_TEMPLATE_ID, \
-	mapping_resource_for_template, DCMSR_LAYOUT_NESTED, DCMSR_SOP_CLASS_ENHANCED, srcontent_strip_unnamed, srencode_image_reference
+	mapping_resource_for_template, DCMSR_LAYOUT_NESTED, DCMSR_SOP_CLASS_ENHANCED, srcontent_strip_unnamed, srencode_image_reference, \
+	srencode_display_items
 from ....serialization import ISO8601_DATETIME_FORMAT, DATETIME_FORMAT3, sonador_encode2str
 from ...orthanc import ImagingSeries
 from ...orthanc.base import ImagingResourceBaseCollection
@@ -217,7 +219,7 @@ def dcm_instance_sop_uids(instance, fetch_tags=True):
 	return sop_class, sop_instance
 
 
-class SonadorBaseSR(metaclass=abc.ABCMeta):
+class SonadorBaseSR(_DisplayAttributesMixin, metaclass=abc.ABCMeta):
 	'''	Base class of the report models: the local data model of a DICOM-SR document together with
 		the document-level state needed to read it and write it again.
 
@@ -236,6 +238,10 @@ class SonadorBaseSR(metaclass=abc.ABCMeta):
 			document and re-emitted after the TID 1500 items
 		@attr timepoint (Timepoint or None): timepoint the document is written with: the parsed document's
 			on a re-save, the caller's otherwise; None writes no timepoint. It can be assigned before `create_sr`.
+		@attr display (DisplayAttributes or None): display attributes of the document as a whole: the parsed document's
+			on a re-save, the caller's otherwise. Its display hint `hidden` recommends that everything in the document
+			is left out when it is first opened; it is not copied to the content, and no accessor leaves content out
+			for it. Assigned as an instance or in a form `DisplayAttributes.from_color` accepts.
 	'''
 	dcmsr_report_template = None
 	dcmsr_document_template = None
@@ -274,6 +280,8 @@ class SonadorBaseSR(metaclass=abc.ABCMeta):
 			@input person_observer (str, default=the parsed document's name): Person Observer Name written
 				at the root
 			@input timepoint (Timepoint, default=the parsed document's): timepoint the document is written with
+			@input display (DisplayAttributes or dict, default=the parsed document's): display attributes of the document.
+				To save a parsed document without its own, assign `display = None`
 
 			@input observation_context_uid (str, default=new UID per document): Device Observer UID
 			@input observation_context_device_name (str, default=class profile): Device Observer Name
@@ -304,6 +312,7 @@ class SonadorBaseSR(metaclass=abc.ABCMeta):
 		self.extra_items = tuple(kwargs.get('extra_items', parsed.extra_items if parsed is not None else ()) or ())
 		self.timepoint = kwargs.get('timepoint', parsed.timepoint if parsed is not None else None)
 		self._timepoint_mirror = None
+		self.display = kwargs.get('display', parsed.display if parsed is not None else None)
 
 		procedures = report_procedure or (parsed.procedures if parsed is not None else None) or self.report_procedure
 		if isinstance(procedures, (list, tuple)) and len(procedures) == 1:
@@ -355,7 +364,7 @@ class SonadorBaseSR(metaclass=abc.ABCMeta):
 				`ImageFrameGeometry`, see `sonador.imaging.helpers.sr.parse.srdoc_parse`)
 
 			@returns `cls` instance: the model, with `parsed`, `diagnostics`, `groups`, `report_title`,
-				`report_procedure`, `person_observer`, `template_id` and `extra_items` populated
+				`report_procedure`, `person_observer`, `template_id`, `display` and `extra_items` populated
 		'''
 		return srdoc_parse(dcmsr, cls, strict=strict, diagnostics=diagnostics, **kwargs)
 
@@ -722,23 +731,22 @@ class SonadorBaseSR(metaclass=abc.ABCMeta):
 
 	def _all_extra_items(self):
 		'''	Every preserved content item the model holds: the root items, then those of each group, of
-			each finding and measurement, of both display containers of those, and the other NUM items
-			of each measurement.
+			each finding and measurement, of the display containers of those and of the document, and the
+			other NUM items of each measurement.
 
 			@returns iterator of pydicom.Dataset
 		'''
 		yield from self.extra_items
+		if self.display is not None:
+			yield from self.display.preserved_items
 		for lset in getattr(self, '_landmark_sets', None) or []:
 			parsed = lset._parsed or {}
 			if parsed.get('raw') is not None:
 				yield parsed['raw']
-			yield from lset.extra_items
-			for landmark in lset.landmarks:
-				yield from landmark.extra_items
-				for display in (landmark.display,):
-					if display is not None:
-						yield from display.extra_items
-						yield from display.color_extra_items
+			for owner in itertools.chain((lset,), lset.landmarks):
+				yield from owner.extra_items
+				if owner.display is not None:
+					yield from owner.display.preserved_items
 		for group in getattr(self, 'groups', None) or []:
 			yield from getattr(group, 'extra_items', ())
 			for item in itertools.chain(getattr(group, 'findings', None) or [], getattr(group, 'measurements', None) or []):
@@ -748,8 +756,7 @@ class SonadorBaseSR(metaclass=abc.ABCMeta):
 						yield entry.item
 				display = getattr(item, 'display', None)
 				if display is not None:
-					yield from getattr(display, 'extra_items', ())
-					yield from getattr(display, 'color_extra_items', ())
+					yield from display.preserved_items
 
 
 class SonadorComprehensiveSR3D(SRFrameMixin, SonadorBaseSR):
@@ -1343,10 +1350,11 @@ class SonadorComprehensiveSR3D(SRFrameMixin, SonadorBaseSR):
 
 	def create_report_sr(self, layout=None, person_observer=None, device_observer_uid=None, strict=False, **kwargs):
 		'''	Create the DICOM-SR report content (TID 1500) from the model data: the observation context,
-			the Image Library of the image references, the measurement groups, then the preserved
-			root items of the parsed document.
+			the Image Library of the image references, the measurement groups, the document's display
+			attributes (`display`), then the preserved root items of the parsed document.
 
-			A model with no measurement group, meta group, point collection or preserved root item still
+			A model with no measurement group, meta group, point collection or preserved root item (display
+			attributes are not counted) still
 			yields a report: its root holds the observation context and the procedure reported, and the
 			document built from it carries its evidence, series headers and any encapsulated payload. The
 			`warning` `empty-report-content` is recorded on `diagnostics`, so that a caller for whom an
@@ -1356,15 +1364,18 @@ class SonadorComprehensiveSR3D(SRFrameMixin, SonadorBaseSR):
 			@input person_observer (str, default=self.person_observer): Person Observer Name
 			@input device_observer_uid (str, default=new UID): Device Observer UID
 			@input strict (bool, default=False): raise SRDiagnosticError on the `empty-report-content`
-				warning, and on a measurement View value outside the registry, instead of writing the
-				report
+				warning, on a measurement View value outside the registry, and on a new or changed display
+				hint value outside the registry, instead of writing the report. The unchanged hint value read
+				from the document is written back
 			@input kwargs: report template arguments (a `report_` prefix is stripped), observation context
 				arguments (`observation_context_*`) and primary group options (`primary_group_*`)
 
 			@returns highdicom.sr.templates.Template: the report content, a sequence holding the root
 				CONTAINER item
-			@raises SRDiagnosticError under `strict` for a report without content or an unregistered View
-				value
+			@raises SRDiagnosticError under `strict` for a report without content, an unregistered View value, or
+				a new or changed display hint value outside the registry; in either mode for a cleared display
+				hint or colour ahead of a preserved item of its name (`display-hint-repeated`,
+				`display-color-repeated`) or with preserved children (`content-item-dropped`)
 			@raises ValueError for a drawing plane that fails validation
 		'''
 		layout = layout or DCMSR_LAYOUT_NESTED
@@ -1393,13 +1404,17 @@ class SonadorComprehensiveSR3D(SRFrameMixin, SonadorBaseSR):
 			volume_measurements=[g.create_sr(frame_uid=self._unframed_target()) for g in volume_groups],
 			**omit(kwargs, tuple(k for k in kwargs.keys() if 'observation_context' in k or 'primary_group' in k)))
 
-		# Image Library before the Imaging Measurements container; preserved root items last
+		# Image Library before the Imaging Measurements container; the document's display attributes after the
+		# measurements; the frame records and the preserved root items last
 		root = report[0]
 		library = self._image_library(self._image_references())
 		if library is not None:
 			position = next((i for i, item in enumerate(root.ContentSequence)
 				if item.name == dcmcodes.DCM.ImagingMeasurements), len(root.ContentSequence))
 			root.ContentSequence.insert(position, library)
+		for item in srencode_display_items(self.display, layout=layout, relationship_type=RelationshipTypeValues.CONTAINS,
+				siblings=self.extra_items, diagnostics=self.diagnostics, strict=strict, path='root'):
+			root.ContentSequence.append(item)
 		plan = self._pending_plan if self._pending_plan is not None else self.frame_write_plan()
 		for item in self._root_tail(plan):
 			root.ContentSequence.append(item)
@@ -1632,8 +1647,9 @@ class SonadorComprehensiveSR3D(SRFrameMixin, SonadorBaseSR):
 				class; Comprehensive 3D SR (`Comprehensive3DSR` or a subclass) is the only class written, the
 				same rule applying to a class set on the model. A re-save of an Enhanced SR parent is
 				written as Comprehensive 3D SR with the `info` diagnostic `document-class-upgraded`.
-			@input strict (bool, default=False): refuse a report without content, or a measurement View
-				value outside the registry (`create_report_sr`), instead of writing it with a `warning`
+			@input strict (bool, default=False): refuse a report without content, a measurement View value outside
+				the registry, or a new or changed display hint value outside the registry (`create_report_sr`), instead
+				of writing it with a `warning`. The unchanged hint value read from the document is written back
 			@input require (str, default=None): writer policy for patient-domain geometry against `target`: None
 				writes every frame as given, `'registered'` refuses geometry with no trusted path, `'native'` refuses
 				anything not stored in the target frame (see `sonador.imaging.helpers.sr.frames`)

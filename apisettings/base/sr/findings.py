@@ -26,7 +26,7 @@ class _DocumentTimepointMixin:
 
 
 class _DisplayAttributesMixin:
-	'''	`display` attribute shared by findings and measurements.
+	'''	`display` attribute shared by findings, measurements, landmark sets, landmarks and reports.
 	'''
 	@property
 	def display(self):
@@ -34,8 +34,8 @@ class _DisplayAttributesMixin:
 
 	@display.setter
 	def display(self, val):
-		'''	Set the display attributes. A colour-role dictionary (hexadecimal or RGB values) is converted
-			to a `DisplayAttributes` instance.
+		'''	Set the display attributes. A dictionary of colours and hints, a colour-role dictionary (hexadecimal or RGB
+			values) or a tag `Meta` document is converted (`DisplayAttributes.from_color`).
 		'''
 		if val is not None and not isinstance(val, DisplayAttributes):
 			val = DisplayAttributes.from_color(val)
