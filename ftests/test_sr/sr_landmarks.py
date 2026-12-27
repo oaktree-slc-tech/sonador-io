@@ -508,6 +508,17 @@ class LandmarkModelTestCase(unittest.TestCase):
 			LandmarkSet.from_points([free, frozen], name='Set', names=['Free', 'Frozen'], frame_of_reference_uid=P)
 		self.assertEqual((free.label, frozen.label), (None, None))
 
+	def test_from_points_compares_the_display_hint_of_a_supplied_landmark(self):
+		hinted = {'Hint': {'Display': 'hidden'}}
+		given = Landmark((0, 0, 0), display=hinted)
+		LandmarkSet.from_points([given], name='Set', displays=[hinted], frame_of_reference_uid=P)
+		for other in ({'Line': '#00C0FF'}, {'Color': {'Line': '#00C0FF'}, 'Hint': {'Display': 'hidden'}}):
+			with self.assertRaises(ValueError):
+				LandmarkSet.from_points([given], name='Set', displays=[other], frame_of_reference_uid=P)
+		plain = Landmark((0, 0, 0))
+		LandmarkSet.from_points([plain], name='Set', displays=[hinted], frame_of_reference_uid=P)
+		self.assertEqual(plain.display.display_hint, 'hidden')
+
 	def test_from_points_reads_a_one_shot_iterable_once(self):
 		lset = LandmarkSet.from_points([(1.0, 2.0, 3.0)], name='Iterated', frame_of_reference_uid=P,
 			extra_items=(item for item in [opaque_text('kept under the finding', 'HAS PROPERTIES')]))
@@ -557,6 +568,10 @@ class LandmarkModelTestCase(unittest.TestCase):
 		display = lset.effective_display(lset.landmarks[5])
 		self.assertEqual(display.hex, OrderedDict((('Line', '#FF8000'), ('Text', '#FFFFFF'))))
 		self.assertEqual(lset.landmarks[5].display.hex, OrderedDict((('Line', '#FF8000'),)))
+		self.assertIsNone(display.display_hint)
+		lset.landmarks[5].display.hint = {'Display': 'hidden'}
+		self.assertEqual(lset.effective_display(lset.landmarks[5]).display_hint, 'hidden')
+		self.assertEqual(lset.effective_display(lset.landmarks[5]).hex, display.hex)
 		array = lset.array
 		array[0, 0] = 999.0
 		self.assertEqual(lset.landmarks[0].point.x, 10.0)

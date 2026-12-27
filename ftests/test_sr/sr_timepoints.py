@@ -122,9 +122,9 @@ def collection_of(*series):
 
 class TimepointDocumentTestCase(unittest.TestCase):
 	def test_parsed_document_keeps_its_trailing_defaults(self):
-		self.assertEqual(SRParsedDocument._fields[-1], 'timepoint')
-		parsed = SRParsedDocument(*([None] * (len(SRParsedDocument._fields) - 3)))
-		self.assertEqual((parsed.frame_records, parsed.point_collections, parsed.timepoint), (None, (), None))
+		self.assertEqual(SRParsedDocument._fields[-2:], ('timepoint', 'display'))
+		parsed = SRParsedDocument(*([None] * (len(SRParsedDocument._fields) - 4)))
+		self.assertEqual((parsed.frame_records, parsed.point_collections, parsed.timepoint, parsed.display), (None, (), None, None))
 
 	def test_new_document_without_a_timepoint_is_unchanged(self):
 		plain = T.write(T.report(tracking_uid='2.25.1'), 'plain')

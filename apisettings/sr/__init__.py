@@ -569,13 +569,13 @@ def srencode_measurement(measurement:Measurement, name_default=SONADOR_LENGTH, s
 		@input layout (str, default=nested): layout of the per-item properties; `DCMSR_LAYOUT_NESTED` is the
 			only layout written
 		@input diagnostics (list, default=None): list the write diagnostics are appended to
-		@input strict (bool, default=False): refuse a View value outside the registry instead of writing
-			it with a `warning`
+		@input strict (bool, default=False): refuse a View value outside the registry, or a new or changed
+			display hint value outside the registry, instead of writing it with a `warning`
 
 		@returns highdicom.sr.Measurement: the NUM item, then any further NUM items of the group
 		@raises ValueError for a missing or invalid concept name, or a drawing plane that fails validation
 		@raises SRDiagnosticError for degenerate geometry, a value that cannot be computed, or under
-			`strict` an unregistered View value
+			`strict` an unregistered View value or a new or changed display hint value outside the registry
 	'''
 	from .measurements import srencode_measurement_coordinates, srencode_measurement_children, srencode_measurement_values, srencode_circle, \
 		srencode_bidirectional
@@ -628,9 +628,11 @@ def srencode_finding(finding:Finding, sr_template=DcmQualitativeEvaluation, layo
 		@input sr_template (class, default=QualitativeEvaluation): template class instantiated
 		@input layout (str, default=nested): `sonador.apisettings.sr.seriestag.DCMSR_LAYOUT_NESTED`, the only
 			layout written
+		@input kwargs: other write options, `diagnostics` (list) and `strict` (bool) among them
 
 		@returns highdicom.sr.QualitativeEvaluation: a one-item content sequence
 		@raises ValueError for a finding without a value
+		@raises SRDiagnosticError for a display hint that cannot be written (`srencode_display_items`)
 	'''
 	from .seriestag import srencode_finding_children
 
@@ -641,7 +643,7 @@ def srencode_finding(finding:Finding, sr_template=DcmQualitativeEvaluation, layo
 	if finding.finding is None:
 		raise ValueError('Finding %r has no coded value and cannot be written' % (finding,))
 	evaluation = sr_template(finding.name, finding.finding)
-	children = srencode_finding_children(finding, layout=layout)
+	children = srencode_finding_children(finding, layout=layout, diagnostics=kwargs.get('diagnostics'), strict=kwargs.get('strict', False))
 	if children:
 		item = evaluation[0]
 		item.ContentSequence = ContentSequence(children)
@@ -683,11 +685,14 @@ def srencode_report_group(tracking_id:Union[TrackingIdentifier,str],
 		@input extra_items (iterable of pydicom.Dataset, default=None): preserved content items of the
 			group, re-emitted after the template-owned items
 		@input layout (str, default=None): layout of the per-finding properties (see `srencode_finding`)
-		@input diagnostics (list, default=None): list the measurement write diagnostics are appended to
-		@input strict (bool, default=False): refuse a measurement View value outside the registry
+		@input diagnostics (list, default=None): list the write diagnostics are appended to
+		@input strict (bool, default=False): refuse a measurement View value outside the registry, or a new or changed
+			display hint value outside the registry; the unchanged hint value read from a document is written
 
 		@returns highdicom.sr.templates.MeasurementsAndQualitativeEvaluations (an instance of `sr_template`)
 	'''
+	from .seriestag import srencode_group_display_guard
+
 	# The placeholder finding of a group read without a Finding (an unreadable arrow group) writes nothing of
 	# its own: the group's preserved items carry its content. Every other finding is written, and one without
 	# a value is refused by `srencode_finding`
@@ -707,6 +712,7 @@ def srencode_report_group(tracking_id:Union[TrackingIdentifier,str],
 		group_item = group[0]
 		if not hasattr(group_item, 'ContentSequence'):
 			group_item.ContentSequence = ContentSequence()
+		srencode_group_display_guard(group_item, extra_items)
 		for item in preserved:
 			group_item.ContentSequence.append(item)
 

@@ -45,7 +45,8 @@ from ....apisettings.sr import sr_diagnostic, SRDiagnosticError, srcontent_is_by
 	SR_DIAGNOSTIC_INFO, SR_DIAGNOSTIC_WARNING, SR_DIAGNOSTIC_ERROR, \
 	SR_CONDITION_BY_REFERENCE_ITEM, SR_CONDITION_PLACEHOLDER_PERSON_OBSERVER, SR_CONDITION_UNSUPPORTED_TEMPLATE, \
 	SR_CONDITION_UNRESOLVED_REFERENCE, SR_CONDITION_MISSING_RELATIONSHIP, SR_CONDITION_ROOT_VALUE_TYPE_MISSING
-from ....apisettings.sr.seriestag import srcontent_is_valid, DCMSR_SOP_CLASS_ENHANCED, DCMSR_SOP_CLASS_COMPREHENSIVE, \
+from ....apisettings.sr.seriestag import DCMSR_DISPLAY_ATTRIBUTES, _is_container, _note_repeated_displays, _parse_display_container, \
+	srcontent_is_valid, DCMSR_SOP_CLASS_ENHANCED, DCMSR_SOP_CLASS_COMPREHENSIVE, \
 	DCMSR_SOP_CLASS_COMPREHENSIVE_3D, DCMSR_SOP_CLASSES_SUPPORTED, DCMSR_SUPPORTED_TEMPLATE_IDS, DCMR_TEMPLATE_ID, \
 	mapping_resource_for_template
 from ..headers import dcm_header_value, dcm_header_uid
@@ -92,8 +93,8 @@ SRPredecessor = namedtuple('SRPredecessor', ('study_uid', 'series_uid', 'sop_cla
 SRParsedDocument = namedtuple('SRParsedDocument', (
 	'dataset', 'highdicom', 'title', 'template_id', 'mapping_resource', 'procedures', 'person_observer',
 	'device_observer_uid', 'groups', 'extra_items', 'evidence', 'predecessors', 'diagnostics', 'frame_records',
-	'point_collections', 'timepoint'))
-SRParsedDocument.__new__.__defaults__ = (None, (), None)
+	'point_collections', 'timepoint', 'display'))
+SRParsedDocument.__new__.__defaults__ = (None, (), None, None)
 
 # Point collection read from a document's Volume Measurements container: the group's tracking identity and
 # one SCOORD3D item, in the frame it names. The container itself is preserved as a root item.
@@ -468,7 +469,8 @@ def srdoc_synthetic_evidence(headers, study_uid, references):
 
 def srdoc_parse(dcmsr, report_class, strict=False, diagnostics=None, calibrations=None, **kwargs):
 	'''	Parse one DICOM-SR document to a report model: read the root items (title, procedures
-		reported, Person Observer, Device Observer UID; everything else at the root is preserved),
+		reported, Person Observer, Device Observer UID, the document's display attributes; everything else at the
+		root is preserved),
 		the measurement groups (`ReportGroup.from_sr`), the evidence, the predecessors and the timepoint, and hand
 		them to the model class as an `SRParsedDocument`. The series of each finding and measurement is resolved from
 		the evidence (`_resolve_reference`).
@@ -502,7 +504,7 @@ def srdoc_parse(dcmsr, report_class, strict=False, diagnostics=None, calibration
 
 	# Root items: title, procedures, observers; everything TID 1500 does not own is preserved
 	title = CodedConcept.from_dataset(ds.ConceptNameCodeSequence[0], copy=True) if dcm_header_value(ds, 'ConceptNameCodeSequence') else None
-	procedures, person_observer, device_observer_uid, extra_items, frame_items = [], None, None, [], []
+	procedures, person_observer, device_observer_uid, extra_items, frame_items, display = [], None, None, [], [], None
 	for item in srdoc_children(ds):
 		if srdoc_is_frame_record(item):
 			frame_items.append((item, len(extra_items)))
@@ -518,12 +520,17 @@ def srdoc_parse(dcmsr, report_class, strict=False, diagnostics=None, calibration
 			device_observer_uid = str(dcm_header_value(item, 'UID') or '') or None
 		elif any(srcontent_is_named(item, code) for code in DCMSR_ROOT_REGENERATED):
 			continue
+		elif display is None and srdoc_is_display_container(item):
+			display = _parse_display_container(item, diagnostics, strict, 'root', {})
 		elif srcontent_holds_by_reference(item):
 			sr_diagnostic(diagnostics, SR_DIAGNOSTIC_INFO, SR_CONDITION_BY_REFERENCE_ITEM,
 				'by-reference content item preserved at the root; the document cannot be rewritten', path='root')
 			extra_items.append(copy.deepcopy(item))
 		elif srcontent_is_valid(item, diagnostics=diagnostics, strict=strict, path='root'):
 			extra_items.append(copy.deepcopy(item))
+
+	if display is not None:
+		_note_repeated_displays(extra_items, diagnostics, 'root')
 
 	# Measurement groups, routed by tracking identifier; findings aligned with the evidence
 	evidence = srdoc_evidence(ds)
@@ -548,9 +555,19 @@ def srdoc_parse(dcmsr, report_class, strict=False, diagnostics=None, calibration
 		procedures=procedures, person_observer=person_observer, device_observer_uid=device_observer_uid,
 		groups=groups, extra_items=extra_items, evidence=evidence, predecessors=srdoc_predecessors(ds),
 		diagnostics=diagnostics, frame_records=frame_records, point_collections=tuple(srdoc_point_collections(ds)),
-		timepoint=dcm_timepoint(ds, diagnostics=diagnostics, strict=strict))
+		timepoint=dcm_timepoint(ds, diagnostics=diagnostics, strict=strict), display=display)
 	kwargs.setdefault('frames_strict', strict)
 	return report_class._from_parsed(parsed, **kwargs)
+
+
+def srdoc_is_display_container(item):
+	'''	Whether a root content item holds the document's display attributes: a `Sonador-DisplayAttributes` container
+		the root `CONTAINS` (or without a Relationship Type, which the root implies).
+
+		@returns bool
+	'''
+	return _is_container(item, DCMSR_DISPLAY_ATTRIBUTES) \
+		and dcm_header_value(item, 'RelationshipType') in (None, RelationshipTypeValues.CONTAINS.value)
 
 
 def srdoc_is_frame_record(item):

@@ -9,7 +9,7 @@ from highdicom.sr.templates import Code
 from pydicom import Dataset as DcmDataset
 from pydicom.uid import generate_uid
 
-from ...display_attrs import DisplayAttributes
+from ...display_attrs import DISPLAY_HINT_DISPLAY, DISPLAY_HINTS, DisplayAttributes, resolve_display_hint
 from ..concepts import dcm_code_value
 from ..constants import SONADOR_MEASUREMENT_TYPE_LANDMARK_SET, SONADOR_SCHEME_VERSION_03, SONADOR_SR
 from ..diagnostics import SRDiagnostic, SRDiagnosticError, SR_CONDITION_LANDMARK_LABEL_UNREPRESENTABLE, SR_CONDITION_LANDMARK_LEGACY_NOT_MIGRATABLE, \
@@ -60,10 +60,24 @@ def _code_state(code):
 	return code_key(code) + (str(getattr(code, 'meaning', '') or ''), str(getattr(code, 'scheme_version', '') or ''))
 
 
-def _display_state(display):
+def _display_content(display):
+	'''	What display attributes hold, for comparing two of them.
+	'''
 	if display is None:
 		return None
-	return (tuple(display.hex.items()), _items_state(display.extra_items), _items_state(display.color_extra_items))
+	return (tuple(display.hex.items()), _items_state(display.extra_items), _items_state(display.color_extra_items),
+		tuple(display.hint.items()), _items_state(display.hint_extra_items),
+		tuple((name, _items_state(items)) for name, items in sorted(display.hint_children.items())),
+		tuple((role, _items_state(items)) for role, items in sorted(display.color_children.items())))
+
+
+def _display_state(display):
+	'''	What display attributes hold and which hint values were supplied in Python (`DisplayAttributes.hint_is_supplied`),
+		for detecting an edit: an unregistered value supplied in place of an equal one that was read is checked on write.
+	'''
+	if display is None:
+		return None
+	return (_display_content(display), tuple(name for name in display.hint if name in DISPLAY_HINTS and display.hint_is_supplied(name)))
 
 
 DCMSR_LANDMARK_POINT_KEY = code_key(DCMSR_LANDMARK_POINT)
@@ -249,8 +263,8 @@ class Landmark(_FrozenMixin, _NamedMixin, _DisplayAttributesMixin):
 		@property landmark_type (Code or CodedConcept): `DCMSR_LANDMARK_POINT` (default), `_ANATOMIC`, `_REGISTRATION`,
 			or a code read from a document and kept as given
 		@property description (str or None)
-		@property display (DisplayAttributes or None): the landmark's own display attributes; the set's fill the
-			roles it does not give (`LandmarkSet.effective_display`)
+		@property display (DisplayAttributes or None): the landmark's own display attributes, colours and hints; the set's
+			fill the colour roles it does not give, and hide it when the set is hinted hidden (`LandmarkSet.effective_display`)
 		@property fiducial_uid (str): the landmark's identity, allocated at construction when not given
 		@property extra_items (tuple of pydicom.Dataset): opaque children of the landmark item, written back under it
 	'''
@@ -265,7 +279,7 @@ class Landmark(_FrozenMixin, _NamedMixin, _DisplayAttributesMixin):
 			@input label (str, default=None)
 			@input landmark_type (Code, default=`DCMSR_LANDMARK_POINT`)
 			@input description (str, default=None)
-			@input display (DisplayAttributes or colour-role dict, default=None)
+			@input display (DisplayAttributes, `{'Color': {...}, 'Hint': {...}}` or colour-role dict, default=None)
 			@input fiducial_uid (str, default=a new UID)
 			@input extra_items (iterable of pydicom.Dataset, default=None)
 
@@ -409,11 +423,12 @@ class LandmarkSet(_FrozenMixin, _NamedMixin, _DocumentTimepointMixin, _DisplayAt
 
 		All points of a set are in one domain: the patient domain (millimetres, in the frame
 		`frame_of_reference_uid` names) or the image domain (column, row on one frame of the image `reference` names).
-		A landmark's own display attributes replace the set's role by role (`effective_display`); the document stores
-		each level as given.
+		A landmark's own colours replace the set's role by role; the display hints of the two levels are independent, and
+		either hides the landmark at first (`effective_display`). The document stores each level as given, and no accessor
+		leaves hinted content out.
 
 		A set read from a document and not changed is written back exactly as read. A change (an edit of the
-		collection, or a different value of an attribute of the set, of one of its landmarks or of a display role) makes
+		collection, or a different value of an attribute of the set, of one of its landmarks, of a display role or hint) makes
 		it edited, and an edited set is written in the 0.3 form, with the content the client does not model kept in
 		place. Reading never edits.
 
@@ -532,17 +547,19 @@ class LandmarkSet(_FrozenMixin, _NamedMixin, _DocumentTimepointMixin, _DisplayAt
 		return Geometry(DCMSR_GEOMETRY_DOMAIN_PATIENT, 'MULTIPOINT', [tuple(p) for p in self.points], None, self.frame_of_reference_uid)
 
 	def effective_display(self, landmark):
-		'''	Display attributes a reader draws a landmark with: the set's roles, replaced role by role by the landmark's own.
-			Neither object is changed.
+		'''	Display attributes a reader draws a landmark with: the set's roles, replaced role by role by the landmark's own,
+			and the initial display state of the two levels (`hidden` when the set or the landmark states it). The hint of
+			the document is not known here: `resolve_display_hint(report.display, set.display, landmark.display)` includes
+			it. Neither object is changed.
 
 			@input landmark (Landmark)
-			@returns DisplayAttributes (possibly without any role)
+			@returns DisplayAttributes (possibly without any role or hint)
 		'''
 		color = OrderedDict()
 		for display in (self.display, landmark.display):
 			if display is not None:
 				color.update(display.color)
-		return DisplayAttributes(color=color)
+		return DisplayAttributes(color=color, hint={DISPLAY_HINT_DISPLAY: resolve_display_hint(self.display, landmark.display)})
 
 	# ---- state ----
 
@@ -593,7 +610,7 @@ class LandmarkSet(_FrozenMixin, _NamedMixin, _DocumentTimepointMixin, _DisplayAt
 		if _holds_coordinate(item for _, item in parsed.get('opaque', ())):
 			return True
 		def display_items(display):
-			return tuple(display.extra_items) + tuple(display.color_extra_items) if display is not None else ()
+			return display.preserved_items if display is not None else ()
 		if _holds_coordinate(self.extra_items) or _holds_coordinate(display_items(self.display)):
 			return True
 		for landmark in self.landmarks:
@@ -728,14 +745,14 @@ class LandmarkSet(_FrozenMixin, _NamedMixin, _DocumentTimepointMixin, _DisplayAt
 		concept, label = cls._split_name(given['names'], given['labels']) if (given['names'] is not None or given['labels'] is not None) \
 			else (None, None)
 		display = given['displays']
-		if display is not None and not hasattr(display, 'color'):
-			display = DisplayAttributes(color=display)
+		if display is not None:
+			display = DisplayAttributes.from_color(display)
 		checks = (('concept', concept, landmark.concept, lambda a, b: code_key(a) == code_key(b)),
 			('label', label, landmark.label, lambda a, b: a == b),
 			('description', given['descriptions'], landmark.description, lambda a, b: a == b),
 			('fiducial_uid', given['fiducial_uids'], landmark.fiducial_uid, lambda a, b: str(a) == str(b)),
 			('landmark_type', given['landmark_types'], landmark.landmark_type, lambda a, b: code_key(a) == code_key(b)),
-			('display', display, landmark.display, lambda a, b: _display_state(a) == _display_state(b)))
+			('display', display, landmark.display, lambda a, b: _display_content(a) == _display_content(b)))
 		fills = []
 		for attr, value, current, same in checks:
 			if value is None:

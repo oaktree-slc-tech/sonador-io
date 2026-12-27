@@ -1,0 +1,637 @@
+{
+  "contract": "oak-tree/medical-imaging/sonador-client#54",
+  "command": "python -m sonador.ftests.test_sr.display_hints_fixtures",
+  "versions": {
+    "pydicom": "3.0.2",
+    "highdicom": "0.29.0.post1"
+  },
+  "registry": {
+    "container": {
+      "value": "Sonador-DisplayAttributes.Hint",
+      "scheme": "Sonador-SR",
+      "version": "0.3",
+      "meaning": "Display hint"
+    },
+    "hints": {
+      "Display": {
+        "concept": {
+          "value": "Sonador-DisplayAttributes.Hint.Display",
+          "scheme": "Sonador-SR",
+          "version": "0.3",
+          "meaning": "Initial display state"
+        },
+        "values": {
+          "hidden": {
+            "value": "hidden",
+            "scheme": "Sonador-SR",
+            "version": "0.3",
+            "meaning": "Hidden at first"
+          }
+        }
+      }
+    }
+  },
+  "series": [
+    {
+      "documents": [
+        "sonador-io.display-hint-superseded-1.2026-1226.dcm",
+        "sonador-io.display-hint-superseded-2.2026-1226.dcm"
+      ],
+      "current": "sonador-io.display-hint-superseded-2.2026-1226.dcm",
+      "displayed": true
+    },
+    {
+      "documents": [
+        "sonador-io.display-hint-successor-1.2026-1226.dcm",
+        "sonador-io.display-hint-successor-2.2026-1226.dcm"
+      ],
+      "current": "sonador-io.display-hint-successor-2.2026-1226.dcm",
+      "displayed": false
+    }
+  ],
+  "files": {
+    "sonador-io.display-hint-image.2026-1226.dcm": {
+      "role": "Synthetic MR image the documents reference, but for the two held ones",
+      "modality": "MR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.83507123323843292084633180263473759879",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.13216670409130262392074362467219813766",
+      "sha256": "df71ae5f2d704b6cdddb6288bb1d81b6d2bcd8edca7512c8f4cc39d3655e489c"
+    },
+    "sonador-io.display-hint-document.2026-1226.dcm": {
+      "role": "A hidden document with a landmark set without hints and a Length",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.52450141653952573060414430291362906365",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.13338711929397566787983224987989564820",
+      "root": "exchange",
+      "document": {
+        "value": "hidden",
+        "states": "hidden"
+      },
+      "sets": [
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.12323441291067742649408335796848080843",
+          "hint": {
+            "value": null,
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            },
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            }
+          ]
+        }
+      ],
+      "conditions": {},
+      "changed_after_writing": null,
+      "sha256": "807a0dbf772118f6c48595592d8746812bfc639801a390efd022538d41985c21"
+    },
+    "sonador-io.display-hint-measurements.2026-1226.dcm": {
+      "role": "A hidden document with a Length only",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.87896533755615253674073870076020758012",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.96986367095067413503991226587233074477",
+      "root": "exchange",
+      "document": {
+        "value": "hidden",
+        "states": "hidden"
+      },
+      "sets": [],
+      "conditions": {},
+      "changed_after_writing": null,
+      "sha256": "e24ed4f2deef32caef265e30d5bef5ee6f0fb3186e7be39556a9180d12667170"
+    },
+    "sonador-io.display-hint-landmarks.2026-1226.dcm": {
+      "role": "A set without hints, a hidden set and a coloured set with two hidden landmarks",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.10912372641250209622465577227998068318",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.16115309965564568778750440527648397843",
+      "root": "exchange",
+      "document": {
+        "value": null,
+        "states": null
+      },
+      "sets": [
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.46193893950197147125866117453663660704",
+          "hint": {
+            "value": null,
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            },
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.91997218837929926858790043093448992389",
+          "hint": {
+            "value": "hidden",
+            "states": "hidden"
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            },
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.10786511761486882060423939951532754951",
+          "hint": {
+            "value": null,
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            },
+            {
+              "hint": {
+                "value": "hidden",
+                "states": "hidden"
+              },
+              "displayed": false
+            },
+            {
+              "hint": {
+                "value": "hidden",
+                "states": "hidden"
+              },
+              "displayed": false
+            },
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            }
+          ]
+        }
+      ],
+      "conditions": {},
+      "changed_after_writing": null,
+      "sha256": "32b4363379957052e680717acb77ae0c6790a82b56ff3e685fca5bb3c1a64a15"
+    },
+    "sonador-io.display-hint-application.2026-1226.dcm": {
+      "role": "A hidden document with the application root and a set with a hidden landmark",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.64238901767503288048378821705795103559",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.90941632796566311702021591444531942138",
+      "root": "application",
+      "document": {
+        "value": "hidden",
+        "states": "hidden"
+      },
+      "sets": [
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.29239392453289958403691748396327948974",
+          "hint": {
+            "value": null,
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            },
+            {
+              "hint": {
+                "value": "hidden",
+                "states": "hidden"
+              },
+              "displayed": false
+            }
+          ]
+        }
+      ],
+      "conditions": {},
+      "changed_after_writing": null,
+      "sha256": "d729da3ea0f2d940931d8c7f82589c42ac2883da9f0bcf71b2184c2c880d4e41"
+    },
+    "sonador-io.display-hint-superseded-1.2026-1226.dcm": {
+      "role": "First document of a series, hidden",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.13151297718883188048409180999868599763",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.12585701786191761324010069612602060484",
+      "root": "exchange",
+      "document": {
+        "value": "hidden",
+        "states": "hidden"
+      },
+      "sets": [
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.28638013038017008728466252606093169946",
+          "hint": {
+            "value": null,
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            }
+          ]
+        }
+      ],
+      "conditions": {},
+      "changed_after_writing": null,
+      "sha256": "f740bc640e8095b965fdeb3b7f092eb562cd9e88de67597f9c8cf1ec4ff38c75"
+    },
+    "sonador-io.display-hint-superseded-2.2026-1226.dcm": {
+      "role": "Second document of that series, without a hint",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.13151297718883188048409180999868599763",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.43951616854921073015477364431117529707",
+      "root": "exchange",
+      "document": {
+        "value": null,
+        "states": null
+      },
+      "sets": [
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.28638013038017008728466252606093169946",
+          "hint": {
+            "value": null,
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            }
+          ]
+        }
+      ],
+      "conditions": {},
+      "changed_after_writing": null,
+      "sha256": "894515767b651172590e81ef85be9c90e324133d5688cab59b9255810752e160"
+    },
+    "sonador-io.display-hint-successor-1.2026-1226.dcm": {
+      "role": "First document of a series, without a hint",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.18725065499980688870751899817965759517",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.22791660885930515129105181536127890345",
+      "root": "exchange",
+      "document": {
+        "value": null,
+        "states": null
+      },
+      "sets": [
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.79659122895167862161935986169614085054",
+          "hint": {
+            "value": null,
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            }
+          ]
+        }
+      ],
+      "conditions": {},
+      "changed_after_writing": null,
+      "sha256": "ce4ad0ec43c3d454d062bfe479eaea7b17b41f7d8ade249b2535f21b325b1d2b"
+    },
+    "sonador-io.display-hint-successor-2.2026-1226.dcm": {
+      "role": "Second document of that series, hidden",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.18725065499980688870751899817965759517",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.10970986647007828903002207340192119031",
+      "root": "exchange",
+      "document": {
+        "value": "hidden",
+        "states": "hidden"
+      },
+      "sets": [
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.79659122895167862161935986169614085054",
+          "hint": {
+            "value": null,
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            }
+          ]
+        }
+      ],
+      "conditions": {},
+      "changed_after_writing": null,
+      "sha256": "99b2dcbf9651564f634716f2446140b5643cdd78f4aa9fc56937473aab581fe5"
+    },
+    "sonador-io.display-hint-unregistered.2026-1226.dcm": {
+      "role": "One landmark set per value or arrangement a writer does not produce",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.43485812979183581860005902081703346686",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.93187530416102567717527657281396014823",
+      "root": "exchange",
+      "document": {
+        "value": null,
+        "states": null
+      },
+      "sets": [
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.58613092411243055751196539584379995529",
+          "hint": {
+            "value": "dimmed",
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.85062372201308944170464346828041687535",
+          "hint": {
+            "value": "Hidden",
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.42198019596193110305974930042153512283",
+          "hint": {
+            "value": "",
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.62250103289915352288315415063556925832",
+          "hint": {
+            "value": " hidden",
+            "states": "hidden"
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.90123262444029648343506866582700151204",
+          "hint": {
+            "value": "dimmed",
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.11524936504545132351119028082345359586",
+          "hint": {
+            "value": "hidden",
+            "states": "hidden"
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.61039070223341953969321277085628009639",
+          "hint": {
+            "value": "hidden",
+            "states": "hidden"
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.89041693999963264281443067023493403321",
+          "hint": {
+            "value": "hidden",
+            "states": "hidden"
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.44610429781255573887488268170444773853",
+          "hint": {
+            "value": null,
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            }
+          ]
+        },
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.36220279107890572155469213414436806653",
+          "hint": {
+            "value": "hidden",
+            "states": "hidden"
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": false
+            }
+          ]
+        }
+      ],
+      "conditions": {
+        "invalid-display-hint": 4,
+        "display-hint-repeated": 3
+      },
+      "changed_after_writing": "Display container put on the Finding of each set after writing, in order: a value outside the registry; the registered value in another case; an empty value; the registered value after a space; two Display items, dimmed then hidden; a CODE item named Display before the TEXT item; a child of the hint container with a concept of another vocabulary; a second hint container after one that holds hidden; an empty hint container before one that holds hidden; an empty colour container beside the hint container",
+      "sha256": "89279bfb26c47ecebd3d620aef7686cdcf66fc65ecbf355b936806b8898b89c0"
+    },
+    "sonador-io.display-hint-repeated.2026-1226.dcm": {
+      "role": "An empty display container of the document before one that holds hidden: no statement",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.10730404579302562861690791804822796393",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.65702800450386193390744449446294768330",
+      "root": "exchange",
+      "document": {
+        "value": null,
+        "states": null
+      },
+      "sets": [
+        {
+          "tracking_uid": "1.2.826.0.1.3680043.8.498.19516670760528119214338505314019678543",
+          "hint": {
+            "value": null,
+            "states": null
+          },
+          "landmarks": [
+            {
+              "hint": {
+                "value": null,
+                "states": null
+              },
+              "displayed": true
+            }
+          ]
+        }
+      ],
+      "conditions": {
+        "display-hint-repeated": 1
+      },
+      "changed_after_writing": "Two display containers appended to the root after writing",
+      "sha256": "a77c77531ac2e41f79ce3c951928d4032e05a83e2aafb9d32fc04bbae8f0ad85"
+    },
+    "sonador-io.display-hint-held-hinted.2026-1226.dcm": {
+      "role": "A hidden document with an out-of-plane Length in a frame no image of the pack has",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.23606645820007357971645221888586502978",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.13402913600637592697069709613582320138",
+      "root": "exchange",
+      "document": {
+        "value": "hidden",
+        "states": "hidden"
+      },
+      "sets": [],
+      "conditions": {},
+      "changed_after_writing": null,
+      "sha256": "7d44dcd84a14acaee6360893785f02f88425d56363da818715338e2e5f5665ee"
+    },
+    "sonador-io.display-hint-held-plain.2026-1226.dcm": {
+      "role": "The same without a hint, with a Length of its own",
+      "modality": "SR",
+      "study_uid": "1.2.826.0.1.3680043.8.498.16609795667054394227037444368854437459",
+      "series_uid": "1.2.826.0.1.3680043.8.498.10017025793832745714988125421555533539",
+      "sop_instance_uid": "1.2.826.0.1.3680043.8.498.15454996055061917836281022008605643236",
+      "root": "exchange",
+      "document": {
+        "value": null,
+        "states": null
+      },
+      "sets": [],
+      "conditions": {},
+      "changed_after_writing": null,
+      "sha256": "e27d8060ac05254f713600c57117d953ebb4c3295c2b661799c2394a6af31c64"
+    }
+  }
+}
